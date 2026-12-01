@@ -4,8 +4,8 @@
 //! and asks once; under the canon lock it makes the plan again and refuses
 //! when it differs. Then it writes the canon (`/linked/` in `.gitignore`
 //! when it registers a linked folder, own skills, then `skiman.toml`),
-//! moves each entry
-//! to the backup while it is still what the plan read, and syncs. Never
+//! moves each entry to the backup while it is still what the plan read,
+//! and syncs. Never
 //! commits. A run stopped part-way finishes when it is run again: a copy
 //! in place makes its originals duplicates, and a registration makes its
 //! links equivalent.
@@ -24,9 +24,11 @@ use crate::foreign::{Keep, Left, Move, Plan, Registration, Request, Was, Why, di
 use crate::manifest;
 use crate::paths::Paths;
 use crate::project::root;
+use crate::rules;
 use crate::sync::{self, Output};
 use crate::test_hook;
 use crate::tools::TOOLS;
+use crate::tree::WorkingTree;
 
 /// The command line of `skiman adopt`.
 pub struct Args {
@@ -190,6 +192,12 @@ fn write_canon(
             command: "adopt",
             save_files: false,
         };
+        // The rules' warnings on what this run writes, once: the write of
+        // `skiman.toml` prints them when the run registers a linked folder.
+        if plan.registrations.is_empty() {
+            let tree = WorkingTree::new(repo.root());
+            rules::warn(&change.overlay(&tree), &|_| false)?;
+        }
         change.apply(repo, lock, backups)?;
     }
     test_hook::at("adopt", "copied");

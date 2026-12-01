@@ -813,7 +813,9 @@ impl Context<'_> {
     }
 
     /// The skill `name` of the canon or of a linked folder, read as
-    /// [`read_copy`] reads an entry; `Err` with why when it cannot be read.
+    /// [`read_copy`] reads an entry; `Err` with why when a canon skill
+    /// cannot be read so (a linked one keeps its folder and kind, its
+    /// content an `Err`).
     fn existing(&self, name: &str) -> Result<Option<Existing>, String> {
         let layout = self.repo.layout().map_err(|f| f.message)?;
         let (dir, kind) = if let Some(placed) = layout.find(name) {
@@ -1059,7 +1061,11 @@ impl Context<'_> {
                 };
                 duplicates.push(moved(&s, why));
             } else if let Err(why) = &s.files {
-                plan.left(&s.path, why.clone());
+                // A link moves without its content, as in the other loops.
+                match keep_existing && s.link.is_some() {
+                    true => plan.moves.push(moved(&s, Why::NotPicked(name.to_owned()))),
+                    false => plan.left(&s.path, why.clone()),
+                }
             } else if keep_existing {
                 plan.moves.push(moved(&s, Why::NotPicked(name.to_owned())));
             } else {
@@ -1241,7 +1247,8 @@ impl Context<'_> {
             consistency: BTreeSet::from([name.to_owned()]),
             ..Scope::default()
         };
-        // The plan is made twice; the warnings are for the write, not for it.
+        // The plan is made twice; the warnings are printed once, when the
+        // canon is written (`write_canon`).
         rules::refuse_write(&change.overlay(&tree), &scope, &|_| false).map_err(|f| f.message)
     }
 
@@ -1400,22 +1407,22 @@ impl Context<'_> {
         };
         let all: Vec<&Registration> = registrations.iter().collect();
         let first = registrations.first()?;
-        let Some(all_text) = text(&all) else {
-            return Some((
+        let cannot = || {
+            Some((
                 first.id.clone(),
                 "skiman.toml cannot take its table".to_owned(),
-            ));
+            ))
+        };
+        let Some(all_text) = text(&all) else {
+            return cannot();
         };
         // It must pass the rules `linked add` checks before it writes; a
         // file that breaks one takes no table.
-        if let Err(refusal) = crate::commands::linked::check_manifest(self.repo, &all_text, false) {
+        if let Err(refusal) = crate::commands::linked::check_manifest(self.repo, &all_text) {
             return Some((first.id.clone(), refusal.message));
         }
         let Some(together) = read(&all_text) else {
-            return Some((
-                first.id.clone(),
-                "skiman.toml cannot take its table".to_owned(),
-            ));
+            return cannot();
         };
         for r in registrations {
             let folder = together.folders.iter().find(|f| f.id == r.id)?;

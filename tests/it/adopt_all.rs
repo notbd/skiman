@@ -1688,8 +1688,15 @@ fn from_a_linked_folder_adopt_cannot_read_as_a_copy_settles_every_other_copy() {
     let sandbox = Sandbox::new();
     let args = setup(&sandbox);
     sandbox.skiman().args(&args).assert().code(0);
-    // A copy that arrives after the registration.
+    // A copy that arrives after the registration: left without `--from`,
+    // since adopt cannot compare it, and moved with it.
     let late = skill(&sandbox.home().join(".codex/skills/kept"), "Late.\n");
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("adopt cannot tell whether it differs from the linked skill kept"),
+        "{stderr}"
+    );
     sandbox.skiman().args(&args).assert().code(0);
     assert!(!exists(&late));
     let folder = sandbox.home().join("apps/kept").display().to_string();
@@ -1699,4 +1706,30 @@ fn from_a_linked_folder_adopt_cannot_read_as_a_copy_settles_every_other_copy() {
         (0, "nothing to adopt\n"),
         "{stderr}"
     );
+}
+
+/// The rules' warnings on what adopt writes come once, whether the run
+/// only copies or also registers a linked folder.
+#[test]
+fn adopt_prints_each_rule_warning_on_what_it_writes_once() {
+    let body = format!("{}\n", "x".repeat(24100));
+    let warning = "skill-body-size";
+    for registers in [false, true] {
+        let sandbox = Sandbox::new();
+        init(&sandbox);
+        skill(&sandbox.tool_dir(Tool::ClaudeCode).join("big"), &body);
+        if registers {
+            let kept = skill(&sandbox.home().join("apps/kept"), "");
+            symlink(&kept, sandbox.tool_dir(Tool::ClaudeCode).join("kept")).unwrap();
+        }
+
+        let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert_eq!(
+            stderr.matches(warning).count(),
+            1,
+            "registers {registers}: {stderr}"
+        );
+    }
 }

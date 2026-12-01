@@ -977,13 +977,17 @@ impl Context<'_> {
             return;
         }
         let keep_existing = matches!(picked, Some(Picked::Existing));
+        // Duplicates move after the copies `--from` did not pick: a run
+        // stopped between them still finds the picked copy, and one stopped
+        // later finds only duplicates ([`settled_by`]).
+        let mut duplicates = Vec::new();
         for s in seen {
             if existing.held_by(&s) {
                 let why = Why::Duplicate {
                     name: name.to_owned(),
                     disabled: existing.disabled,
                 };
-                plan.moves.push(moved(&s, why));
+                duplicates.push(moved(&s, why));
             } else if let Err(why) = &s.files {
                 plan.left(&s.path, why.clone());
             } else if keep_existing {
@@ -1019,6 +1023,7 @@ impl Context<'_> {
                 );
             }
         }
+        plan.moves.extend(duplicates);
     }
 
     /// Whether `path` could be registered as a linked folder and neither

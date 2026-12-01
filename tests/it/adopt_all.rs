@@ -1388,3 +1388,41 @@ fn a_read_directory_that_overlaps_a_linked_folder_is_told_how_to_settle_it() {
         "{stdout}"
     );
 }
+
+/// Killed at any step, a `--from` that picks a copy of the canon's skill
+/// over a copy that differs finishes when the same command runs again:
+/// the differing copy moves while the picked one is still in place.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn a_from_that_keeps_the_canon_over_a_differing_copy_finishes_after_a_kill() {
+    for from in ["claude-code", "<root>/home/.claude/skills/foo"] {
+        assert_each_kill_finishes(
+            |sandbox| {
+                init(sandbox);
+                sandbox
+                    .skiman()
+                    .args(["new", "foo", "-d", "Own foo"])
+                    .assert()
+                    .code(0);
+                let canon = read(sandbox.canon().join("skills/foo/SKILL.md"));
+                for (tool, extra) in [(Tool::ClaudeCode, ""), (Tool::Codex, "V2 extra\n")] {
+                    let entry = sandbox.tool_dir(tool).join("foo");
+                    std::fs::remove_file(&entry).unwrap();
+                    write(entry.join("SKILL.md"), format!("{canon}{extra}"));
+                }
+                let from = from.replace("<root>", &sandbox.root().display().to_string());
+                ["adopt", "foo", "--from", &from, "--yes"]
+                    .map(String::from)
+                    .to_vec()
+            },
+            &[
+                "adopt:move:codex/foo",
+                "adopt:move:claude-code/foo",
+                "adopt:moved",
+            ],
+        );
+    }
+}

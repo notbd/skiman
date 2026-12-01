@@ -1319,6 +1319,18 @@ fn a_from_whose_copy_is_gone_moves_no_copy_that_differs() {
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("is no copy of skill foo"), "{stderr}");
     assert!(codex.join("SKILL.md").is_file());
+    // A path that is there but is no copy is refused even when every copy
+    // left is a duplicate: `--from` names no copy adopt could keep.
+    std::fs::remove_dir_all(&codex).unwrap();
+    let canon = read(sandbox.canon().join("skills/foo/SKILL.md"));
+    write(codex.join("SKILL.md"), &canon);
+    let elsewhere = skill(&sandbox.home().join("Downloads/foo"), "Newer.\n");
+    let (code, _, stderr) = adopt(
+        &sandbox,
+        &["foo", "--from", &elsewhere.display().to_string(), "--yes"],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("is no copy of skill foo"), "{stderr}");
 }
 
 /// A folder that holds a directory adopt reads is no folder kept

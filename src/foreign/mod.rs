@@ -1471,7 +1471,10 @@ fn pick(
                 s.path == *given || s.real == *given || spelled.as_ref() == Some(&s.real)
             });
             let Some(found) = found else {
-                if settled_by(seen, existing) {
+                // Only a path that is gone was a copy an adopt stopped
+                // part-way moved; one that is there is no copy of the skill.
+                let gone = std::fs::symlink_metadata(given).is_err();
+                if gone && settled_by(seen, existing) {
                     return Ok(Picked::Existing);
                 }
                 let mut copies: Vec<String> =

@@ -310,7 +310,7 @@ impl Plan {
         let mut plan = Plan::default();
         let dirs = cx.dirs(&mut plan);
         // A directory left unread may hold a named entry: none is missing then.
-        let all_read = plan.left.is_empty();
+        let mut all_read = plan.left.is_empty();
         let mut found = BTreeSet::new();
         let mut by_name: BTreeMap<String, Vec<Seen>> = BTreeMap::new();
         for dir in &dirs {
@@ -318,6 +318,7 @@ impl Plan {
                 Ok(entries) => entries,
                 Err(e) => {
                     plan.left(&dir.shown, format!("cannot read it: {e}"));
+                    all_read = false;
                     continue;
                 }
             };
@@ -829,11 +830,13 @@ impl Context<'_> {
         // The other copies move before the kept one's own entries: a run
         // stopped between them finds the kept entry where `--from` names it.
         let mark = plan.moves.len();
+        // `--from` put the picked copy first.
+        let picked = request.from.as_ref().map(|_| keep[0].path.clone());
         let outcome = if request.copy {
             self.copy(name, keep, request.group.as_deref(), plan)
         } else if let Some(outcome) = self.register(name, &keep, plan) {
             outcome
-        } else if let Some(why) = self.upstream(name, &keep) {
+        } else if let Some(why) = self.upstream(name, &keep, (picked.as_deref(), false)) {
             for s in &keep {
                 plan.left(&s.path, why.clone());
             }
@@ -873,7 +876,8 @@ impl Context<'_> {
         plan: &mut Plan,
     ) {
         if let Some(Picked::Entry(i)) = picked {
-            if !copy && let Some(why) = self.upstream(name, std::slice::from_ref(&seen[i])) {
+            let picked = std::slice::from_ref(&seen[i]);
+            if !copy && let Some(why) = self.upstream(name, picked, (Some(&seen[i].path), true)) {
                 for s in &seen {
                     plan.left(&s.path, why.clone());
                 }
@@ -926,7 +930,7 @@ impl Context<'_> {
             } else {
                 let home = self.paths.home();
                 let dir = root::written_form(home, &existing.dir);
-                let upstream = self.upstream(name, std::slice::from_ref(&s));
+                let upstream = self.upstream(name, std::slice::from_ref(&s), (Some(&s.path), true));
                 let keep_this = match (&existing.kind, upstream) {
                     // A clone picked over an own skill would lose its upstream.
                     (Kind::Own(_), Some(upstream)) => format!("as for this one, {upstream}"),
@@ -1015,20 +1019,36 @@ impl Context<'_> {
     /// Why the copy in `keep` is left instead of copied in as an own skill:
     /// it is a git clone with an `origin`, or `npx skills` recorded where it
     /// installed it from. The reason names the commands that track that
-    /// upstream, and `--copy`.
-    fn upstream(&self, name: &str, keep: &[Seen]) -> Option<String> {
-        let copy = format!("or adopt it as an own skill with `skiman adopt {name} --copy`");
+    /// upstream, and the `--copy` that adopts the copy anyway: with
+    /// `--from <picked>` when a copy has to be picked, and, when the copy
+    /// would take the place of the own skill of that name (`over_own`),
+    /// with the `skiman remove` that makes way for the upstream.
+    fn upstream(
+        &self,
+        name: &str,
+        keep: &[Seen],
+        (picked, over_own): (Option<&Path>, bool),
+    ) -> Option<String> {
+        let from = picked
+            .map(|path| format!(" --from {}", shell_path(path)))
+            .unwrap_or_default();
+        let copy = format!("or adopt it as an own skill with `skiman adopt {name}{from} --copy`");
+        let make_way = if over_own {
+            format!("`skiman remove {name} --yes` (the own skill goes to a backup), then ")
+        } else {
+            String::new()
+        };
         if let Some(record) = npx_record(self.paths.home(), name) {
-            let add = record.add_command(name);
             return Some(format!(
-                "`npx skills` installed it from {}; to track that upstream with skiman instead, run `{add}`, then `npx skills remove -g {name}` (it removes this copy and its links), then `skiman sync`; {copy}",
-                record.describe()
+                "`npx skills` installed it from {}; to track that upstream with skiman instead, run {make_way}`{}`, then `npx skills remove -g {name}` (it removes this copy and its links), then `skiman sync`; {copy}",
+                record.describe(),
+                record.add_command(name)
             ));
         }
         keep.iter().find_map(|s| {
             let clone = clone_of(&s.folder)?;
             Some(format!(
-                "it is a git clone of {} at {}; to track that upstream, run `{}`, then `skiman adopt {name}` (this clone goes to the backup when it has no changes of its own); {copy}",
+                "it is a git clone of {} at {}; to track that upstream, run {make_way}`{}`, then `skiman adopt {name}` (this clone goes to the backup when it has no changes of its own); {copy}",
                 clone.url,
                 &clone.commit[..12.min(clone.commit.len())],
                 clone.add_command(name)

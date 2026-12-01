@@ -501,7 +501,7 @@ pub fn reconcile(
         (home, manifest, output),
         &wanted,
         &reconciled,
-        (linked, &ownership),
+        (repo, linked, &ownership),
         &mut report,
     );
     let context = (repo, linked, &ownership);
@@ -513,16 +513,21 @@ pub fn reconcile(
 /// installed tools, each real directory once and none sync reconciled as a
 /// tool directory (`reconciled`). Writes nothing there: an equivalent link
 /// ([`is_equivalent`]) is left without a word, and a directory that is
-/// missing or cannot be read is passed over (`skiman adopt` names it). For
+/// missing, cannot be read, or resolves into the canon or a linked folder
+/// is passed over (`skiman adopt` names it). For
 /// [`Output::Plan`], what is left there without a report (a dangling link,
 /// a cut-short move) goes to `report.left`, as for a tool directory.
 fn report_extra_dirs(
     (home, manifest, output): (&Path, &Manifest, Output),
     wanted: &[Wanted],
     reconciled: &[PathBuf],
-    (linked, ownership): (&Linked, &Ownership),
+    (repo, linked, ownership): (&Canon, &Linked, &Ownership),
     report: &mut Report,
 ) {
+    let canon = repo
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| repo.root().to_path_buf());
     let by_name: BTreeMap<&str, PathBuf> = wanted
         .iter()
         .map(|w| (w.name.as_str(), linked.source(&w.target)))
@@ -533,7 +538,12 @@ fn report_extra_dirs(
             let Ok(real) = dir.canonicalize() else {
                 continue;
             };
-            if seen.contains(&real) {
+            // What lies in the canon or a linked folder is no foreign skill
+            // (`skiman adopt` names such a directory).
+            if seen.contains(&real)
+                || real.starts_with(&canon)
+                || linked.reaches_into(&real).is_some()
+            {
                 continue;
             }
             let Ok(entries) = read_entries_quietly(&real) else {

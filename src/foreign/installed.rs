@@ -43,8 +43,8 @@ impl NpxRecord {
 
     /// The `skiman add` command that installs the same skill under `name`:
     /// a GitHub tree URL when the source is on GitHub and the version is
-    /// known, else the source with `--ref` and, for a folder below its
-    /// top, `--skill` with that folder's name.
+    /// known, else the source with `--ref` (not for a local folder) and,
+    /// for a folder below its top, `--skill` with that folder.
     pub fn add_command(&self, name: &str) -> String {
         let url = self.url.as_deref().unwrap_or(&self.source);
         let github = url
@@ -61,11 +61,14 @@ impl NpxRecord {
             );
         }
         let mut command = format!("skiman add {}", quoted(url));
-        if let Some(version) = &self.version {
+        // A local folder has no versions.
+        let local = matches!(check_url(url), Ok(UrlKind::Local));
+        if let Some(version) = self.version.as_ref().filter(|_| !local) {
             command.push_str(&format!(" --ref {version}"));
         }
-        if let Some(folder) = self.path.as_deref().and_then(|p| p.rsplit('/').next()) {
-            command.push_str(&format!(" --skill {folder}"));
+        // A value with `/` names the folder, whatever the skill's own name.
+        if let Some(path) = &self.path {
+            command.push_str(&format!(" --skill {}", quoted(&format!("{path}/"))));
         }
         command.push_str(&format!(" --name {name}"));
         command
@@ -179,11 +182,15 @@ mod tests {
             ),
             (
                 npx(github, Some("skills/web"), None),
-                "skiman add https://github.com/acme/skills.git --skill web --name web",
+                "skiman add https://github.com/acme/skills.git --skill skills/web/ --name web",
             ),
             (
                 npx(other, Some("skills/web"), Some("abc")),
-                "skiman add https://git.example.com/acme/skills.git --ref abc --skill web --name web",
+                "skiman add https://git.example.com/acme/skills.git --ref abc --skill skills/web/ --name web",
+            ),
+            (
+                npx("/Users/me/src/skills", Some("skills/web"), Some("abc")),
+                "skiman add /Users/me/src/skills --skill skills/web/ --name web",
             ),
         ] {
             assert_eq!(record.add_command("web"), command);

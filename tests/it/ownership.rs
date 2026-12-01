@@ -560,7 +560,7 @@ fn init_with_a_foreign_skill_points_to_adopt_when_the_canon_has_skills() {
         .stderr_eq(str![[r#"
 warning: foreign skill [..]/home/.claude/skills/theirs is not managed by skiman; bring it in with `skiman adopt theirs` (`--dry-run` shows how first)
 warning: the shared body [..]/canon/instructions/shared.md is missing, so every instruction file linked to it leads nowhere; make it a file (it may be empty)
-hint: the tool directories hold foreign skills; bring them under skiman with `skiman adopt` (`skiman adopt --dry-run` shows how first)
+hint: the tool directories or the extra skill directories hold foreign skills; bring them under skiman with `skiman adopt` (`skiman adopt --dry-run` shows how first)
 
 "#]]);
 }

@@ -698,10 +698,13 @@ fn a_directory_replaced_by_a_link_after_the_plan_moves_nothing_out_of_a_linked_f
 fn a_directory_that_resolves_into_the_canon_is_left() {
     let sandbox = Sandbox::new();
     init(&sandbox);
-    let codex = sandbox.tool_dir(Tool::Codex);
-    std::fs::remove_dir_all(&codex).unwrap();
+    // Codex's extra skill directory, made a link into the canon.
     std::fs::create_dir_all(sandbox.canon().join("skills")).unwrap();
-    symlink(sandbox.canon().join("skills"), &codex).unwrap();
+    symlink(
+        sandbox.canon().join("skills"),
+        sandbox.home().join(".codex/skills"),
+    )
+    .unwrap();
     let gone = sandbox.canon().join("skills/gone");
     symlink(sandbox.home().join("missing"), &gone).unwrap();
 
@@ -709,10 +712,13 @@ fn a_directory_that_resolves_into_the_canon_is_left() {
 
     assert_eq!(code, 3, "{stderr}");
     assert!(stderr.contains("it resolves into the canon"), "{stderr}");
+    assert!(!stderr.contains("foreign skill"), "{stderr}");
     assert!(
         std::fs::read_link(&gone).is_ok(),
         "the link in the canon stays"
     );
+    // Nor does sync tell anyone to adopt what lies in the canon.
+    sandbox.skiman().arg("sync").assert().code(0).stderr_eq("");
 }
 
 /// On a volume that ignores case, a directory typed in another case than
@@ -1047,8 +1053,12 @@ fn from_over_an_own_skill_keeps_a_known_upstream() {
 
     let (code, _, stderr) = adopt(&sandbox, &["notes", "--from", "claude-code", "--yes"]);
     assert_eq!(code, 3, "{stderr}");
+    // Every command it names runs as written.
+    let copy = format!("skiman adopt notes --from {} --copy", entry.display());
     assert!(
-        stderr.contains("it is a git clone of https://github.com/acme/notes.git"),
+        stderr.contains("it is a git clone of https://github.com/acme/notes.git")
+            && stderr.contains("`skiman remove notes --yes` (the own skill goes to a backup)")
+            && stderr.contains(&copy),
         "{stderr}"
     );
     assert!(!read(sandbox.canon().join("skills/notes/SKILL.md")).contains("Cloned."));
@@ -1094,4 +1104,24 @@ fn a_from_run_killed_at_any_step_finishes_when_run_again() {
             "adopt:move:claude-code/foo",
         ],
     );
+}
+
+/// A directory that cannot be read may hold the named entry: adopt says
+/// it cannot read the directory, not that no directory has the entry.
+#[test]
+fn a_named_adopt_over_a_directory_it_cannot_read_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let claude = sandbox.tool_dir(Tool::ClaudeCode);
+    skill(&claude.join("foo"), "");
+    let chmod = |mode| std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(mode));
+
+    chmod(0o000).unwrap();
+    let (code, stdout, stderr) = adopt(&sandbox, &["foo", "--dry-run"]);
+    chmod(0o755).unwrap();
+
+    assert_eq!(code, 3, "{stdout}{stderr}");
+    let line = format!("{}: cannot read it", "~/.claude/skills");
+    assert!(stdout.contains(&line), "{stdout}");
 }

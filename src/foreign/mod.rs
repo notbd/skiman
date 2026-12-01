@@ -30,7 +30,7 @@ use crate::canon::Canon;
 use crate::failure::Failure;
 use crate::fsutil::absolute_lexical;
 use crate::layout::skill_path;
-use crate::linked::path::{Stop, resolve, spelled};
+use crate::linked::path::{Stop, overlap, resolve, spelled};
 use crate::linked::{self, Linked, State};
 use crate::manifest::{self, Manifest};
 use crate::move_order::{self, Passing};
@@ -518,11 +518,19 @@ impl Context<'_> {
                     ),
                 ),
                 Ok(real) if let Some(found) = self.linked.reaches_into(&real) => {
-                    let way = match found.state {
-                        State::Read(_) => {
+                    // Only a directory that is the linked folder itself, a
+                    // folder of skills that was read, has all of them
+                    // distributed already.
+                    let is_it = found
+                        .path
+                        .as_ref()
+                        .and_then(|p| p.canonicalize().ok())
+                        .is_some_and(|p| p == real);
+                    let way = match &found.state {
+                        State::Read(contents) if is_it && !contents.single => {
                             "; skiman distributes that folder's skills already, so remove this link"
                         }
-                        _ => "",
+                        _ => "; point this directory elsewhere, or move the linked folder",
                     };
                     plan.left(
                         &shown,
@@ -1013,15 +1021,17 @@ impl Context<'_> {
         }
     }
 
-    /// Whether `path` lies outside every directory adopt reads (as spelled
-    /// and resolved) and could be registered as a linked folder.
+    /// Whether `path` could be registered as a linked folder and neither
+    /// lies in nor holds a directory adopt reads (as spelled and resolved):
+    /// adopt moves entries out of those, and nothing is moved out of a
+    /// linked folder.
     fn elsewhere(&self, path: &Path) -> bool {
         let real = crate::fsutil::realpath_as_far_as_exists(path);
         self.linked.admits(path)
             && !self
                 .read
                 .iter()
-                .any(|dir| path.starts_with(dir) || real.starts_with(dir))
+                .any(|dir| overlap(dir, path) || overlap(dir, &real))
     }
 
     /// Plans a linked folder for the skill `name` when every link of `keep`
@@ -1208,10 +1218,7 @@ impl Context<'_> {
                 .map(|&i| plan.registrations[i].id.clone())
                 .collect();
             let id = crate::commands::linked::default_id(&parent);
-            if linked::invalid_id(&id).is_some()
-                || ids.contains(&id)
-                || !self.linked.admits(&parent)
-            {
+            if linked::invalid_id(&id).is_some() || ids.contains(&id) || !self.elsewhere(&parent) {
                 continue;
             }
             let Some(text) = self.with_tables(&[(&id, &parent)]) else {

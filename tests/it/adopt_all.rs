@@ -1320,3 +1320,71 @@ fn a_from_whose_copy_is_gone_moves_no_copy_that_differs() {
     assert!(stderr.contains("is no copy of skill foo"), "{stderr}");
     assert!(codex.join("SKILL.md").is_file());
 }
+
+/// A folder that holds a directory adopt reads is no folder kept
+/// elsewhere either: registered, adopt could never move an entry out of
+/// that directory again. Its linked skills are registered one by one.
+#[test]
+fn a_folder_that_holds_a_read_directory_is_not_registered() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let ext = sandbox.home().join("ext");
+    for name in ["a", "b", "codex-skills/c1"] {
+        skill(&ext.join(name), "");
+    }
+    symlink(
+        ext.join("codex-skills"),
+        sandbox.home().join(".codex/skills"),
+    )
+    .unwrap();
+    for name in ["a", "b"] {
+        symlink(
+            ext.join(name),
+            sandbox.tool_dir(Tool::ClaudeCode).join(name),
+        )
+        .unwrap();
+    }
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let manifest = manifest(&sandbox);
+    assert!(!manifest.contains("[linked.ext]"), "{manifest}");
+    assert!(
+        manifest.contains("[linked.a]") && manifest.contains("[linked.b]"),
+        "{manifest}"
+    );
+    assert!(sandbox.canon().join("skills/c1/SKILL.md").is_file());
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (0, "nothing to adopt\n", "")
+    );
+}
+
+/// A read directory that only overlaps a linked folder is not told to go:
+/// skiman does not distribute every skill it holds.
+#[test]
+fn a_read_directory_that_overlaps_a_linked_folder_is_told_how_to_settle_it() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let stuff = sandbox.home().join("stuff");
+    for name in ["x", "y"] {
+        skill(&stuff.join(name), "");
+    }
+    symlink(&stuff, sandbox.home().join(".codex/skills")).unwrap();
+    sandbox
+        .skiman()
+        .args(["linked", "add", "~/stuff/x"])
+        .assert()
+        .code(0);
+
+    let (code, stdout, _) = adopt(&sandbox, &["--dry-run"]);
+
+    assert_eq!(code, 3, "{stdout}");
+    assert!(
+        stdout.contains("point this directory elsewhere, or move the linked folder")
+            && !stdout.contains("remove this link"),
+        "{stdout}"
+    );
+}

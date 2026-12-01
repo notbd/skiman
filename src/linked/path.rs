@@ -129,8 +129,9 @@ impl Listings {
     }
 
     /// The link `name` (metadata `meta`) in the folder `dir` (a realpath,
-    /// or a path whose links the system follows), as the listing spells it: the entry of that name, or else the entry
-    /// with its inode. `canonicalize` cannot tell, since it follows the link.
+    /// or a path whose links the system follows), as the listing spells
+    /// it: the entry of that name, or else the entry with its inode.
+    /// `canonicalize` cannot tell, since it follows the link.
     fn spelled(&mut self, dir: &Path, name: &OsStr, meta: &std::fs::Metadata) -> Option<PathBuf> {
         let entries = self.list(dir).ok()?;
         let found = entries

@@ -87,7 +87,7 @@ pub enum Command {
         /// The copy to keep of the one skill named: an agent tool's id, or the path of a copy (the skill's own folder in the canon or a linked folder keeps it)
         #[arg(long, value_name = "tool id|path")]
         from: Option<String>,
-        /// Group to put the named own skills in, nested folders joined with `/`: skills/<group>/<name>
+        /// Group for the named skills that are copied in as new own skills, nested folders joined with `/`: skills/<group>/<name>
         #[arg(long, value_name = "group")]
         group: Option<String>,
         /// Copy the named skills into the canon as own skills, even one kept in a folder elsewhere or one whose upstream is known

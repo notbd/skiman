@@ -1060,3 +1060,38 @@ fn from_over_an_own_skill_keeps_a_known_upstream() {
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(read(sandbox.canon().join("skills/notes/SKILL.md")).ends_with("Cloned.\n"));
 }
+
+/// Killed at any step, a `--from` that replaces an own skill finishes when
+/// the same command runs again: the other copies move before the one kept,
+/// so the run that follows still finds it where `--from` names it.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn a_from_run_killed_at_any_step_finishes_when_run_again() {
+    assert_each_kill_finishes(
+        |sandbox| {
+            init(sandbox);
+            sandbox
+                .skiman()
+                .args(["new", "foo", "-d", "Own foo"])
+                .assert()
+                .code(0);
+            for (tool, body) in [(Tool::ClaudeCode, "v2\n"), (Tool::Codex, "v3\n")] {
+                let entry = sandbox.tool_dir(tool).join("foo");
+                std::fs::remove_file(&entry).unwrap();
+                skill(&entry, body);
+            }
+            ["adopt", "foo", "--from", "claude-code", "--yes"]
+                .map(String::from)
+                .to_vec()
+        },
+        &[
+            "adopt:write:skills/foo",
+            "adopt:copied",
+            "adopt:move:codex/foo",
+            "adopt:move:claude-code/foo",
+        ],
+    );
+}

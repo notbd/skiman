@@ -30,6 +30,13 @@ pub struct SnapshotFile {
     pub content: Vec<u8>,
 }
 
+/// Whether the file at `path` (in a snapshot) is one of the [`GIT_FILES`]
+/// skiman never installs from an upstream.
+pub fn is_git_file(path: &str) -> bool {
+    let name = tree::basename(path);
+    GIT_FILES.iter().any(|g| name.eq_ignore_ascii_case(g))
+}
+
 /// The files of one folder of an upstream commit, sorted by path bytes.
 /// Ignored names ([`tree::IGNORED_NAMES`]) are left out (never copied into the
 /// canon).
@@ -45,7 +52,7 @@ pub struct Snapshot {
 
 /// Names of the files that configure a git repository, matched in any ASCII
 /// case at any depth, like `.git`.
-pub const GIT_FILES: &[&str] = &[".gitignore", ".gitattributes", ".gitmodules"];
+const GIT_FILES: &[&str] = &[".gitignore", ".gitattributes", ".gitmodules"];
 
 impl Snapshot {
     pub fn file(&self, path: &str) -> Option<&SnapshotFile> {
@@ -114,10 +121,10 @@ impl Snapshot {
 
     /// Moves the files named in [`GIT_FILES`] from `files` to `git_files`.
     fn without_git_files(mut self) -> Snapshot {
-        let (git_files, files) = self.files.into_iter().partition(|file: &SnapshotFile| {
-            let name = tree::basename(&file.path);
-            GIT_FILES.iter().any(|g| name.eq_ignore_ascii_case(g))
-        });
+        let (git_files, files) = self
+            .files
+            .into_iter()
+            .partition(|file: &SnapshotFile| is_git_file(&file.path));
         self.files = files;
         self.git_files = git_files.into_iter().map(|file| file.path).collect();
         self

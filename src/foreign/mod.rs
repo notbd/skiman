@@ -26,12 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use crate::canon::Canon;
 use crate::failure::Failure;
 use crate::fsutil::absolute_lexical;
-use crate::git;
 use crate::layout::skill_path;
 use crate::linked::path::{Stop, resolve, spelled};
 use crate::linked::{self, Linked, State};
@@ -49,6 +46,9 @@ use crate::sync;
 use crate::tools::AgentTool;
 use crate::tree::WorkingTree;
 use crate::upstream;
+
+mod installed;
+use installed::{clone_of, npx_record};
 
 /// What the user asked `adopt` for.
 #[derive(Debug, Clone, Default)]
@@ -248,20 +248,15 @@ impl Existing {
         };
         match self.kind {
             Kind::ThirdParty => {
-                let kept: Vec<&SnapshotFile> = files.iter().filter(|f| !is_git_file(f)).collect();
+                let kept: Vec<&SnapshotFile> = files
+                    .iter()
+                    .filter(|f| !crate::snapshot::is_git_file(&f.path))
+                    .collect();
                 kept.len() == self.files.len() && kept.iter().zip(&self.files).all(|(a, b)| *a == b)
             }
             _ => *files == self.files,
         }
     }
-}
-
-/// Whether `file` is one of the git files an upstream snapshot leaves out.
-fn is_git_file(file: &SnapshotFile) -> bool {
-    let name = crate::tree::basename(&file.path);
-    crate::snapshot::GIT_FILES
-        .iter()
-        .any(|g| name.eq_ignore_ascii_case(g))
 }
 
 /// What became of the copy `adopt` keeps of a name.
@@ -831,6 +826,9 @@ impl Context<'_> {
             }
             return Ok(());
         }
+        // The other copies move before the kept one's own entries: a run
+        // stopped between them finds the kept entry where `--from` names it.
+        let mark = plan.moves.len();
         let outcome = if request.copy {
             self.copy(name, keep, request.group.as_deref(), plan)
         } else if let Some(outcome) = self.register(name, &keep, plan) {
@@ -844,21 +842,20 @@ impl Context<'_> {
             self.copy(name, keep, request.group.as_deref(), plan)
         };
         // The other copies go only once the one kept is in.
+        let mut first = Vec::new();
         for loser in losers {
             match (&outcome, &loser.files) {
-                (Outcome::Planned, Ok(_)) => plan
-                    .moves
-                    .push(moved(&loser, Why::NotPicked(name.to_owned()))),
-                (Outcome::Planned, Err(_)) if loser.link.is_some() => plan
-                    .moves
-                    .push(moved(&loser, Why::NotPicked(name.to_owned()))),
-                (Outcome::Planned, Err(why)) => plan.left(&loser.path, why.clone()),
+                (Outcome::Planned, Err(why)) if loser.link.is_none() => {
+                    plan.left(&loser.path, why.clone())
+                }
+                (Outcome::Planned, _) => first.push(moved(&loser, Why::NotPicked(name.to_owned()))),
                 (Outcome::Left, _) => plan.left(
                     &loser.path,
                     format!("it stays while the copy of {name} picked with --from is left"),
                 ),
             }
         }
+        plan.moves.splice(mark..mark, first);
         Ok(())
     }
 
@@ -901,13 +898,16 @@ impl Context<'_> {
                 files,
                 replaces: true,
             });
+            // The other copies first, as in [`Context::name`].
             let kept = &seen[i];
-            for s in &seen {
+            for s in seen.iter().filter(|s| !s.same(kept)) {
                 match &s.files {
-                    _ if s.same(kept) => plan.moves.push(moved(s, Why::Copied(name.to_owned()))),
                     Err(why) if s.link.is_none() => plan.left(&s.path, why.clone()),
                     _ => plan.moves.push(moved(s, Why::NotPicked(name.to_owned()))),
                 }
+            }
+            for s in seen.iter().filter(|s| s.same(kept)) {
+                plan.moves.push(moved(s, Why::Copied(name.to_owned())));
             }
             return;
         }
@@ -924,18 +924,21 @@ impl Context<'_> {
             } else if keep_existing {
                 plan.moves.push(moved(&s, Why::NotPicked(name.to_owned())));
             } else {
-                let keep_this = match existing.kind {
-                    Kind::Own(_) => format!(
+                let home = self.paths.home();
+                let dir = root::written_form(home, &existing.dir);
+                let upstream = self.upstream(name, std::slice::from_ref(&s));
+                let keep_this = match (&existing.kind, upstream) {
+                    // A clone picked over an own skill would lose its upstream.
+                    (Kind::Own(_), Some(upstream)) => format!("as for this one, {upstream}"),
+                    (Kind::Own(_), None) => format!(
                         "to make this one the skill, run `skiman adopt {name} --from {}`",
                         shell_path(&s.path)
                     ),
-                    Kind::ThirdParty => format!(
-                        "to keep this one's changes, copy them into {} (they become local modifications)",
-                        existing.dir.display()
+                    (Kind::ThirdParty, _) => format!(
+                        "to keep this one's changes, copy them into {dir} (they become local modifications)"
                     ),
-                    Kind::Linked => format!(
-                        "to keep this one's changes, copy them into {}, where the skill is edited",
-                        existing.dir.display()
+                    (Kind::Linked, _) => format!(
+                        "to keep this one's changes, copy them into {dir}, where the skill is edited"
                     ),
                 };
                 let what = match existing.kind {
@@ -945,8 +948,7 @@ impl Context<'_> {
                 plan.left(
                     &s.path,
                     format!(
-                        "it differs from {what} {name} ({}); to keep that one and move this to the backup, run `skiman adopt {name} --from {}`; {keep_this}",
-                        existing.dir.display(),
+                        "it differs from {what} {name} ({dir}); to keep that one and move this to the backup, run `skiman adopt {name} --from {}`; {keep_this}",
                         shell_path(&existing.dir),
                     ),
                 );
@@ -1501,177 +1503,11 @@ fn shell_path(path: &Path) -> String {
     crate::project::shell_quote(&path.display().to_string())
 }
 
-/// What `npx skills` recorded about a skill it installed globally.
-struct NpxRecord {
-    source: String,
-    url: Option<String>,
-    /// The folder of the skill in the source, without `SKILL.md`; `None`
-    /// for the source's top.
-    path: Option<String>,
-    /// The commit, or else the ref, it was installed at.
-    version: Option<String>,
-}
-
-impl NpxRecord {
-    fn describe(&self) -> String {
-        let mut text = self.url.clone().unwrap_or_else(|| self.source.clone());
-        if let Some(path) = &self.path {
-            text.push_str(&format!(" ({path})"));
-        }
-        text
-    }
-
-    /// The `skiman add` command that installs the same skill under `name`:
-    /// a GitHub tree URL when the source is on GitHub and the version is
-    /// known, else the source with `--ref` and, for a folder below its
-    /// top, `--skill` with that folder's name.
-    fn add_command(&self, name: &str) -> String {
-        let url = self.url.as_deref().unwrap_or(&self.source);
-        let github = url
-            .strip_prefix("https://github.com/")
-            .map(|rest| rest.trim_end_matches('/').trim_end_matches(".git"));
-        if let (Some(repo), Some(version)) = (github, &self.version) {
-            let path = self
-                .path
-                .as_deref()
-                .map(|p| format!("/{p}"))
-                .unwrap_or_default();
-            return format!(
-                "skiman add https://github.com/{repo}/tree/{version}{path} --name {name}"
-            );
-        }
-        let mut command = format!("skiman add {url}");
-        if let Some(version) = &self.version {
-            command.push_str(&format!(" --ref {version}"));
-        }
-        if let Some(folder) = self.path.as_deref().and_then(|p| p.rsplit('/').next()) {
-            command.push_str(&format!(" --skill {folder}"));
-        }
-        command.push_str(&format!(" --name {name}"));
-        command
-    }
-}
-
-/// The record `npx skills` keeps for the global skill `name`: in
-/// `$XDG_STATE_HOME/skills/.skill-lock.json` when that variable is set,
-/// else in `~/.agents/.skill-lock.json` (where vercel-labs/skills 1.9.1
-/// keeps it); both are read, since the variable may differ between the
-/// shell that ran `npx skills` and this one. `None` when neither records it.
-fn npx_record(home: &Path, name: &str) -> Option<NpxRecord> {
-    let state = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty());
-    let files = state
-        .map(|state| PathBuf::from(state).join("skills/.skill-lock.json"))
-        .into_iter()
-        .chain([home.join(".agents/.skill-lock.json")]);
-    files.into_iter().find_map(|file| {
-        let lock: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-        let entry = lock.get("skills")?.get(name)?;
-        let text = |key: &str| {
-            entry
-                .get(key)
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-                .map(str::to_owned)
-        };
-        let path = text("skillPath")
-            .map(|p| {
-                p.trim_end_matches("SKILL.md")
-                    .trim_end_matches('/')
-                    .to_owned()
-            })
-            .filter(|p| !p.is_empty());
-        Some(NpxRecord {
-            source: text("source")?,
-            url: text("sourceUrl"),
-            path,
-            version: text("commit").or_else(|| text("ref")),
-        })
-    })
-}
-
-/// A git clone at the top of a skill folder.
-struct Clone {
-    url: String,
-    commit: String,
-}
-
-impl Clone {
-    /// `skiman add <url> --ref <commit> --name <name>`: the clone's commit,
-    /// installed under the entry's name, whatever its `SKILL.md` says. A
-    /// local folder has no versions, so it gets no `--ref`.
-    fn add_command(&self, name: &str) -> String {
-        match check_url(&self.url) {
-            Ok(UrlKind::Local) => format!("skiman add {} --name {name}", self.url),
-            _ => format!(
-                "skiman add {} --ref {} --name {name}",
-                self.url, self.commit
-            ),
-        }
-    }
-}
-
-/// The `origin` and `HEAD` of the git clone whose top is `folder`; `None`
-/// when `folder` holds no `.git`, has no `origin`, or git cannot tell.
-fn clone_of(folder: &Path) -> Option<Clone> {
-    std::fs::symlink_metadata(folder.join(".git")).ok()?;
-    let query = |args: &[&str]| {
-        let mut cmd = git::query_command(folder);
-        cmd.args(args);
-        let out = cmd.output().ok().filter(|o| o.status.success())?;
-        let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-        (!text.is_empty()).then_some(text)
-    };
-    let top = query(&["rev-parse", "--show-toplevel"])?;
-    if Path::new(&top).canonicalize().ok().as_deref() != Some(folder) {
-        return None;
-    }
-    Some(Clone {
-        url: query(&["config", "--get", "remote.origin.url"])?,
-        commit: query(&["rev-parse", "HEAD"])?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
-
-    fn npx(url: &str, path: Option<&str>, version: Option<&str>) -> NpxRecord {
-        NpxRecord {
-            source: "acme/skills".to_owned(),
-            url: Some(url.to_owned()),
-            path: path.map(str::to_owned),
-            version: version.map(str::to_owned),
-        }
-    }
-
-    #[test]
-    fn the_add_command_for_an_npx_install_installs_the_same_folder_at_the_same_version() {
-        let github = "https://github.com/acme/skills.git";
-        let other = "https://git.example.com/acme/skills.git";
-        for (record, command) in [
-            (
-                npx(github, Some("skills/web"), Some("abc")),
-                "skiman add https://github.com/acme/skills/tree/abc/skills/web --name web",
-            ),
-            (
-                npx(github, None, Some("abc")),
-                "skiman add https://github.com/acme/skills/tree/abc --name web",
-            ),
-            (
-                npx(github, Some("skills/web"), None),
-                "skiman add https://github.com/acme/skills.git --skill web --name web",
-            ),
-            (
-                npx(other, Some("skills/web"), Some("abc")),
-                "skiman add https://git.example.com/acme/skills.git --ref abc --skill web --name web",
-            ),
-        ] {
-            assert_eq!(record.add_command("web"), command);
-        }
-        assert_eq!(npx(github, None, None).describe(), github);
-    }
 
     #[test]
     fn the_hops_of_an_apps_link_start_with_its_stable_link_and_end_at_the_folder() {

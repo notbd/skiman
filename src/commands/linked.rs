@@ -141,21 +141,29 @@ pub fn ignore_linked(repo: &Canon) -> Result<(), Failure> {
 /// `command` names the test hook point (`<command>:write:skiman.toml`).
 pub fn write_manifest(repo: &Canon, text: &str, command: &str) -> Result<(), Failure> {
     let file = repo.manifest_file();
+    check_manifest(repo, text, true)?;
+    crate::test_hook::at(command, "write:skiman.toml");
+    write_atomic(&file, text.as_bytes())
+        .map_err(|e| Failure::operational(format!("cannot write {}: {e}", file.display())))
+}
+
+/// Refuses (exit 1) `text` as the canon's `skiman.toml` when it breaks a
+/// rule; with `warn`, prints the warnings too (as a write does). Every
+/// command that adds a `[linked.<id>]` table checks it so.
+pub fn check_manifest(repo: &Canon, text: &str, warn: bool) -> Result<(), Failure> {
     let tree = WorkingTree::new(repo.root());
     let overlay = Overlay::new(
         &tree,
         vec![(rules::MANIFEST.to_owned(), text.as_bytes().to_vec())],
     );
-    rules::validate_write(
-        &overlay,
-        &Scope {
-            manifest: true,
-            ..Scope::default()
-        },
-    )?;
-    crate::test_hook::at(command, "write:skiman.toml");
-    write_atomic(&file, text.as_bytes())
-        .map_err(|e| Failure::operational(format!("cannot write {}: {e}", file.display())))
+    let scope = Scope {
+        manifest: true,
+        ..Scope::default()
+    };
+    match warn {
+        true => rules::validate_write(&overlay, &scope),
+        false => rules::refuse_write(&overlay, &scope, &|_| false),
+    }
 }
 
 /// The id `linked add` proposes: the folder's name made into a valid name,

@@ -1640,7 +1640,63 @@ fn a_skiman_toml_that_breaks_a_rule_leaves_the_registrations_only() {
     let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
 
     assert_eq!(code, 3, "{stdout}{stderr}");
-    assert!(stderr.contains("unknown"), "{stderr}");
+    assert!(
+        stderr.contains("is not registered: refusing to write content that breaks the rules"),
+        "{stderr}"
+    );
     assert!(sandbox.canon().join("skills/plain/SKILL.md").is_file());
     assert!(!manifest(&sandbox).contains("[linked"));
+}
+
+/// A linked folder adopt cannot read as a copy (a link inside) is still
+/// the skill `--from` keeps: a copy that arrives later, or one a killed run
+/// left, goes to the backup on the same command, and `--from` the folder
+/// itself has nothing to do.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn from_a_linked_folder_adopt_cannot_read_as_a_copy_settles_every_other_copy() {
+    let setup = |sandbox: &Sandbox| {
+        init(sandbox);
+        let kept = skill(&sandbox.home().join("apps/kept"), "");
+        write(sandbox.home().join("apps/data"), "data\n");
+        symlink("../data", kept.join("data")).unwrap();
+        let link = sandbox.tool_dir(Tool::ClaudeCode).join("kept");
+        symlink(&kept, &link).unwrap();
+        skill(&sandbox.home().join(".codex/skills/kept"), "Other.\n");
+        [
+            "adopt",
+            "kept",
+            "--from",
+            &link.display().to_string(),
+            "--yes",
+        ]
+        .map(String::from)
+        .to_vec()
+    };
+    assert_each_kill_finishes(
+        setup,
+        &[
+            "adopt:write:skiman.toml",
+            "adopt:move:codex/.codex/skills/kept",
+            "adopt:moved",
+        ],
+    );
+
+    let sandbox = Sandbox::new();
+    let args = setup(&sandbox);
+    sandbox.skiman().args(&args).assert().code(0);
+    // A copy that arrives after the registration.
+    let late = skill(&sandbox.home().join(".codex/skills/kept"), "Late.\n");
+    sandbox.skiman().args(&args).assert().code(0);
+    assert!(!exists(&late));
+    let folder = sandbox.home().join("apps/kept").display().to_string();
+    let (code, stdout, stderr) = adopt(&sandbox, &["kept", "--from", &folder, "--yes"]);
+    assert_eq!(
+        (code, stdout.as_str()),
+        (0, "nothing to adopt\n"),
+        "{stderr}"
+    );
 }

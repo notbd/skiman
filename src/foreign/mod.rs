@@ -44,7 +44,7 @@ use crate::snapshot::{Snapshot, SnapshotFile};
 use crate::source::{UrlKind, check_url};
 use crate::sync;
 use crate::tools::AgentTool;
-use crate::tree::{Overlay, WorkingTree};
+use crate::tree::WorkingTree;
 use crate::upstream;
 
 mod installed;
@@ -232,7 +232,10 @@ impl Seen {
 struct Existing {
     /// Its folder, as the messages show it.
     dir: PathBuf,
-    files: Vec<SnapshotFile>,
+    /// Its content as [`read_copy`] reads it; for a linked skill, why it
+    /// cannot be read so (a link inside, say), since `--from` can name it
+    /// without its content.
+    files: Result<Vec<SnapshotFile>, String>,
     /// What it is.
     kind: Kind,
     disabled: bool,
@@ -255,7 +258,7 @@ impl Existing {
     /// skill's folder lacks the upstream's `.gitignore`, `.gitattributes`
     /// and `.gitmodules`, so a clone of its upstream is compared without them.
     fn held_by(&self, s: &Seen) -> bool {
-        let Ok(files) = &s.files else {
+        let (Ok(files), Ok(own)) = (&s.files, &self.files) else {
             return false;
         };
         match self.kind {
@@ -264,9 +267,9 @@ impl Existing {
                     .iter()
                     .filter(|f| !crate::snapshot::is_git_file(&f.path))
                     .collect();
-                kept.len() == self.files.len() && kept.iter().zip(&self.files).all(|(a, b)| *a == b)
+                kept.len() == own.len() && kept.iter().zip(own).all(|(a, b)| *a == b)
             }
-            _ => *files == self.files,
+            _ => files == own,
         }
     }
 }
@@ -365,23 +368,15 @@ impl Plan {
         }
         // A `--from` path that is there but names no copy is refused even
         // when no foreign copy is left; `pick` alone decides what it may
-        // name. An entry step 1 left keeps its own reason, and an
-        // equivalent link is the skill's own folder already.
-        let settled_of = |name: &str| gathered.equivalent.get(name).cloned().unwrap_or_default();
+        // name. An entry step 1 left keeps its own reason.
         if let (Some(from @ Keep::Path(given)), [name]) = (&request.from, request.names.as_slice())
             && !gathered.seen.contains_key(name)
             && std::fs::symlink_metadata(given).is_ok()
             && !plan.left.iter().any(|left| same_entry(&left.path, given))
-            && !settled_of(name).iter().any(|link| same_entry(link, given))
         {
             let existing = cx.existing(name).ok().flatten();
-            pick(
-                name,
-                (&[], &settled_of(name)),
-                existing.as_ref(),
-                from,
-                paths,
-            )?;
+            let settled = gathered.equivalent.get(name).cloned().unwrap_or_default();
+            pick(name, (&[], &settled), existing.as_ref(), from, paths)?;
         }
         for (name, seen) in gathered.seen {
             let settled = gathered.equivalent.remove(&name).unwrap_or_default();
@@ -835,7 +830,13 @@ impl Context<'_> {
         let files = dir
             .canonicalize()
             .map_err(|e| format!("cannot read {}: {e}", dir.display()))
-            .and_then(|real| read_copy(&real, name).map_err(|f| f.message))?;
+            .and_then(|real| read_copy(&real, name).map_err(|f| f.message));
+        // A canon skill adopt cannot read takes the name; a linked one is
+        // still the skill `--from` may keep.
+        let files = match (files, &kind) {
+            (Err(why), Kind::Own(_) | Kind::ThirdParty) => return Err(why),
+            (files, _) => files,
+        };
         let disabled = self
             .manifest
             .skills()
@@ -1079,14 +1080,19 @@ impl Context<'_> {
                         "to keep this one's changes, copy them into {dir}, where the skill is edited"
                     ),
                 };
-                let what = match existing.kind {
-                    Kind::Linked => "the linked skill",
-                    _ => "the canon's skill",
+                let differs = match (&existing.kind, &existing.files) {
+                    (Kind::Linked, Ok(_)) => {
+                        format!("it differs from the linked skill {name} ({dir})")
+                    }
+                    (Kind::Linked, Err(why)) => format!(
+                        "adopt cannot tell whether it differs from the linked skill {name} ({dir}), which it cannot read as a copy ({why})"
+                    ),
+                    _ => format!("it differs from the canon's skill {name} ({dir})"),
                 };
                 plan.left(
                     &s.path,
                     format!(
-                        "it differs from {what} {name} ({dir}); to keep that one and move this to the backup, run `skiman adopt {name} --from {}`; {keep_this}",
+                        "{differs}; to keep that one and move this to the backup, run `skiman adopt {name} --from {}`; {keep_this}",
                         shell_path(&existing.dir),
                     ),
                 );
@@ -1235,7 +1241,8 @@ impl Context<'_> {
             consistency: BTreeSet::from([name.to_owned()]),
             ..Scope::default()
         };
-        rules::validate_write(&change.overlay(&tree), &scope).map_err(|f| f.message)
+        // The plan is made twice; the warnings are for the write, not for it.
+        rules::refuse_write(&change.overlay(&tree), &scope, &|_| false).map_err(|f| f.message)
     }
 
     /// Plans the copy of `keep`'s content as the own skill `name` (in
@@ -1380,39 +1387,36 @@ impl Context<'_> {
                 ));
             }
         }
-        let read = |tables: &[&Registration]| {
+        let text = |tables: &[&Registration]| {
             let tables: Vec<(&str, &Path)> = tables
                 .iter()
                 .map(|r| (r.id.as_str(), r.path.as_path()))
                 .collect();
-            let text = self.with_tables(&tables)?;
-            let candidate = Manifest::parse(&text).ok()?;
+            self.with_tables(&tables)
+        };
+        let read = |text: &str| {
+            let candidate = Manifest::parse(text).ok()?;
             Some(Linked::read(self.paths.home(), self.repo, &candidate))
         };
         let all: Vec<&Registration> = registrations.iter().collect();
-        let Some(together) = read(&all) else {
-            let r = registrations.first()?;
-            return Some((r.id.clone(), "skiman.toml cannot take its table".to_owned()));
+        let first = registrations.first()?;
+        let Some(all_text) = text(&all) else {
+            return Some((
+                first.id.clone(),
+                "skiman.toml cannot take its table".to_owned(),
+            ));
         };
-        // `skiman.toml` with the tables must pass the rules `linked add`
-        // checks before it writes; a file that breaks one takes none.
-        let tables: Vec<(&str, &Path)> = registrations
-            .iter()
-            .map(|r| (r.id.as_str(), r.path.as_path()))
-            .collect();
-        if let Some(text) = self.with_tables(&tables) {
-            let tree = WorkingTree::new(self.repo.root());
-            let overlay =
-                Overlay::new(&tree, vec![(rules::MANIFEST.to_owned(), text.into_bytes())]);
-            let scope = Scope {
-                manifest: true,
-                ..Scope::default()
-            };
-            if let Err(refusal) = rules::refuse_write(&overlay, &scope, &|_| false) {
-                let r = registrations.first()?;
-                return Some((r.id.clone(), refusal.message));
-            }
+        // It must pass the rules `linked add` checks before it writes; a
+        // file that breaks one takes no table.
+        if let Err(refusal) = crate::commands::linked::check_manifest(self.repo, &all_text, false) {
+            return Some((first.id.clone(), refusal.message));
         }
+        let Some(together) = read(&all_text) else {
+            return Some((
+                first.id.clone(),
+                "skiman.toml cannot take its table".to_owned(),
+            ));
+        };
         for r in registrations {
             let folder = together.folders.iter().find(|f| f.id == r.id)?;
             let why = match &folder.state {
@@ -1440,8 +1444,12 @@ impl Context<'_> {
         let (broken, why) = together.broken_since(&self.linked)?;
         let culprit = registrations
             .iter()
-            .find(|r| read(&[r]).is_some_and(|alone| alone.broken_since(&self.linked).is_some()))
-            .unwrap_or(&registrations[0]);
+            .find(|r| {
+                text(&[r])
+                    .and_then(|alone| read(&alone))
+                    .is_some_and(|alone| alone.broken_since(&self.linked).is_some())
+            })
+            .unwrap_or(first);
         Some((
             culprit.id.clone(),
             format!("it would break linked folder `{broken}` ({why})"),

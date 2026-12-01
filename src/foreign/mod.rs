@@ -484,8 +484,10 @@ impl Plan {
         }
     }
 
-    /// Orders the moves ([`move_order`]) and refuses (exit 1) a plan that
-    /// moves an entry a directory it reads resolves through.
+    /// Orders the moves ([`move_order`]), leaves each skill whose picked
+    /// copy would then move too early ([`Plan::keep_picks_last`]), and
+    /// refuses (exit 1) a plan that moves an entry a directory it reads, or
+    /// a folder it registers, resolves through.
     fn order(&mut self, dirs: &[Dir]) -> Result<(), Failure> {
         let order = move_order::order(&self.moves).ok_or_else(|| {
             Failure::operational(

@@ -515,14 +515,22 @@ impl Context<'_> {
                         real.display()
                     ),
                 ),
-                Ok(real) if let Some(found) = self.linked.reaches_into(&real) => plan.left(
-                    &shown,
-                    format!(
-                        "it resolves into linked folder `{}` ({}), so adopt takes nothing from it; skiman distributes that folder's skills already, so remove this link",
-                        found.id,
-                        real.display()
-                    ),
-                ),
+                Ok(real) if let Some(found) = self.linked.reaches_into(&real) => {
+                    let way = match found.state {
+                        State::Read(_) => {
+                            "; skiman distributes that folder's skills already, so remove this link"
+                        }
+                        _ => "",
+                    };
+                    plan.left(
+                        &shown,
+                        format!(
+                            "it resolves into linked folder `{}` ({}), so adopt takes nothing from it{way}",
+                            found.id,
+                            real.display()
+                        ),
+                    )
+                }
                 Ok(real) => dirs.push(Dir { tool, shown, real }),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => plan.left(&shown, format!("cannot resolve it: {e}")),

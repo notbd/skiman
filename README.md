@@ -45,6 +45,11 @@ What the canon tracks:
 Content skiman does not own is replaced only by `skiman adopt` and
 `skiman import`, and the originals go to a backup.
 
+Skills that reach a tool by another road (an app that installs its own, a
+README that says to copy or clone a folder there, `npx skills`) are
+reported by every sync; one `skiman adopt` brings them all in, see
+[Skills that arrived another way](#skills-that-arrived-another-way).
+
 ## Requirements
 
 - macOS or Linux; CI runs both. Windows is not supported.
@@ -99,7 +104,7 @@ without touching them, see [Verify the install](#verify-the-install).
 | `skiman diff <name>` | Show a third-party skill's local modifications. |
 | `skiman remove <name> --yes` | Remove a skill; its folders go to a backup. |
 | `skiman mv <old> [<new>]` | Rename a skill and its records, or move it to another group folder (`--group`, `--no-group`). |
-| `skiman adopt <name> --from <tool id> --yes` | Bring a foreign skill from a tool directory into the canon (`--group`). |
+| `skiman adopt [names]` | Bring in every foreign skill, or the named ones: link the folders they are kept in, copy the rest into the canon, move duplicates and dangling links to a backup (`--from`, `--copy`, `--group`, `--dry-run`, `--yes`). |
 | `skiman import [folder] --yes` | Import a prepared folder (default `<canon>/.skiman/import/`); `--guide` prints how to prepare one. |
 | `skiman sync` | Make every tool directory and instruction location match the canon (`--hook` from hooks). |
 | `skiman check` | Report every rule violation in the canon (`--staged` for the git index). |
@@ -181,6 +186,43 @@ canon's and never writes into it.
 
 Why: [docs/adr/0010-linked-folders-beside-skills.md](docs/adr/0010-linked-folders-beside-skills.md),
 [docs/adr/0011-linked-skill-summary-in-its-skill-md.md](docs/adr/0011-linked-skill-summary-in-its-skill-md.md).
+
+### Skills that arrived another way
+
+To install a skill whose README says to run `npx skills add`, or to copy
+or clone a folder into a tool directory, run `skiman add <source>`
+instead. A skill that arrived anyway (an app installs one, an older
+script linked one) is a foreign skill: every `skiman sync` names it, and
+`skiman adopt` brings it in. `skiman adopt --dry-run` shows the plan;
+`skiman adopt` shows it and asks.
+
+skiman looks in every tool directory and in the extra skill directories
+the tools also read (`~/.codex/skills`, `~/.gemini/antigravity-cli/skills`;
+not `~/.gemini/skills`, which Gemini CLI reads too). For each name:
+
+- A link to a folder kept outside those directories (an app's folder, a
+  company folder a script linked) registers that folder as a linked
+  folder, at the first path on the link's way that lies outside them, so
+  an app's stable link is kept rather than its versioned folder. When the
+  links lead to every skill of one folder, that folder is registered once.
+  The links stay: a link that resolves to the folder skiman distributes
+  under its name is an equivalent link, which sync leaves without a word,
+  so an app that makes its link again on its next update changes nothing.
+- A copy of a skill the canon or a linked folder already has goes to a
+  backup, and skiman's link takes its place.
+- A git clone, or a skill `npx skills` recorded, is left with the
+  `skiman add` command that tracks its upstream; `--copy` adopts it as an
+  own skill instead.
+- Anything else is copied into the canon as an own skill (`--group` puts
+  named ones in a group), and the original goes to a backup.
+- A link whose target is missing under your home folder goes to a backup.
+
+What adopt cannot decide is left as it is and reported with the way on
+(exit 3): copies of one name that differ, or a copy that differs from the
+canon's skill. `skiman adopt <name> --from <path>` keeps that copy and
+moves the others to a backup; give the canon's folder to keep the canon's.
+Adopt never writes over a skill the canon or a linked folder has. Why:
+[docs/adr/0014-adopt-settles-every-skill-that-arrived-another-way.md](docs/adr/0014-adopt-settles-every-skill-that-arrived-another-way.md).
 
 ### Project instruction files and project skills
 

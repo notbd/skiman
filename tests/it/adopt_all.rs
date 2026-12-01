@@ -1,0 +1,578 @@
+//! `skiman adopt` over the whole machine (ADR 0014): every road a skill
+//! takes into the tool and extra skill directories ends in one settled
+//! setup, and settling again changes nothing.
+
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use snapbox::str;
+
+use crate::support::{
+    Sandbox, Tool, assert_each_kill_finishes, check_is_clean, exists, init, only_backup, read,
+    skill_md, tree, write,
+};
+
+/// A skill folder `dir` holding a `SKILL.md` for its own name; `body`
+/// makes its content differ from another copy's.
+fn skill(dir: &Path, body: &str) -> PathBuf {
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    write(dir.join("SKILL.md"), format!("{}{body}", skill_md(name)));
+    dir.to_path_buf()
+}
+
+/// What ego lite does: a stable link `~/.local/share/ego/ego-skills` to the
+/// skill in the app's current version, and a link to that stable link in
+/// each directory it knows.
+fn ego(sandbox: &Sandbox) -> PathBuf {
+    let home = sandbox.home();
+    skill(
+        &home.join("app/Versions/A/Resources/ego-skills/ego-browser"),
+        "",
+    );
+    symlink(
+        home.join("app/Versions/A"),
+        home.join("app/Versions/Current"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".local/share/ego")).unwrap();
+    symlink(
+        home.join("app/Versions/Current"),
+        home.join(".local/share/ego/active_version_dir"),
+    )
+    .unwrap();
+    let stable = home.join(".local/share/ego/ego-skills");
+    symlink(
+        home.join(".local/share/ego/active_version_dir/Resources/ego-skills/ego-browser"),
+        &stable,
+    )
+    .unwrap();
+    link_ego(sandbox);
+    stable
+}
+
+/// ego lite's links to its stable link, made again as on every app update.
+fn link_ego(sandbox: &Sandbox) {
+    let stable = sandbox.home().join(".local/share/ego/ego-skills");
+    for dir in [
+        sandbox.tool_dir(Tool::ClaudeCode),
+        sandbox.tool_dir(Tool::Codex),
+        sandbox.home().join(".gemini/antigravity-cli/skills"),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("ego-browser");
+        let _ = std::fs::remove_file(&link);
+        symlink(&stable, link).unwrap();
+    }
+}
+
+/// A folder of company skills, every one linked by name into two tool
+/// directories by a script.
+fn company(sandbox: &Sandbox, names: &[&str]) -> PathBuf {
+    let dir = sandbox.home().join("work/company/skills");
+    for name in names {
+        skill(&dir.join(name), "");
+        for tool in [Tool::ClaudeCode, Tool::Codex] {
+            symlink(dir.join(name), sandbox.tool_dir(tool).join(name)).unwrap();
+        }
+    }
+    dir
+}
+
+fn adopt(sandbox: &Sandbox, args: &[&str]) -> (i32, String, String) {
+    let output = sandbox.skiman().arg("adopt").args(args).output().unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn manifest(sandbox: &Sandbox) -> String {
+    read(sandbox.canon().join("skiman.toml"))
+}
+
+#[test]
+fn one_adopt_settles_every_road_and_a_second_one_changes_nothing() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let home = sandbox.home();
+    let (claude, codex) = (
+        sandbox.tool_dir(Tool::ClaudeCode),
+        sandbox.tool_dir(Tool::Codex),
+    );
+    ego(&sandbox);
+    company(&sandbox, &["fivec", "fivec-sop"]);
+    // `npx skills add -g`: the folder in ~/.agents/skills, a relative link
+    // from Claude Code's directory.
+    skill(&codex.join("web-design"), "");
+    symlink("../../.agents/skills/web-design", claude.join("web-design")).unwrap();
+    // A README that said "copy this folder into ~/.claude/skills".
+    let notes = skill(&claude.join("notes"), "");
+    let notes_tree = tree(&notes);
+    // Codex's older skill folder.
+    skill(&home.join(".codex/skills/legacy"), "");
+    // A link left by a plugin cache that is gone.
+    symlink(
+        home.join(".claude/plugins/cache/x/1.0/gone"),
+        codex.join("gone"),
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(stderr, "");
+    let manifest = manifest(&sandbox);
+    assert!(
+        manifest.contains("[linked.ego-browser]\npath = \"~/.local/share/ego/ego-skills\"\n"),
+        "the app's stable link, not its versioned folder: {manifest}"
+    );
+    assert!(
+        manifest.contains("[linked.company]\npath = \"~/work/company/skills\"\n"),
+        "one registration for a folder whose skills are all linked: {manifest}"
+    );
+    assert_eq!(
+        read(sandbox.canon().join(".gitignore"))
+            .lines()
+            .filter(|l| *l == "/linked/")
+            .count(),
+        1
+    );
+    for name in ["notes", "web-design", "legacy"] {
+        let target = sandbox.canon().join("skills").join(name);
+        assert!(target.join("SKILL.md").is_file(), "{name}");
+        for tool in Tool::ALL {
+            assert_eq!(
+                std::fs::read_link(sandbox.tool_dir(tool).join(name)).unwrap(),
+                target
+            );
+        }
+    }
+    let backup = only_backup(&sandbox);
+    assert_eq!(tree(backup.join("claude-code/notes")), notes_tree);
+    assert!(backup.join("codex/web-design/SKILL.md").is_file());
+    assert!(std::fs::read_link(backup.join("claude-code/web-design")).is_ok());
+    assert!(backup.join("codex/.codex/skills/legacy/SKILL.md").is_file());
+    assert!(std::fs::read_link(backup.join("codex/gone")).is_ok());
+    assert!(!exists(home.join(".codex/skills/legacy")));
+    // The links ego lite and the script made stay: they read the same folders.
+    assert_eq!(
+        std::fs::read_link(claude.join("ego-browser")).unwrap(),
+        home.join(".local/share/ego/ego-skills")
+    );
+    assert_eq!(
+        std::fs::read_link(claude.join("fivec")).unwrap(),
+        home.join("work/company/skills/fivec")
+    );
+    // Antigravity's own directory gets the links the others had already.
+    let gemini = sandbox.tool_dir(Tool::Antigravity);
+    assert_eq!(
+        std::fs::read_link(gemini.join("fivec")).unwrap(),
+        sandbox.canon().join("linked/company/fivec")
+    );
+    assert_eq!(
+        std::fs::read_link(gemini.join("ego-browser")).unwrap(),
+        sandbox.canon().join("linked/ego-browser")
+    );
+    check_is_clean(&sandbox);
+
+    let before = (
+        tree(sandbox.canon()),
+        tree(home.join(".local/state/skiman/backups")),
+    );
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (0, "nothing to adopt\n", "")
+    );
+    assert_eq!(
+        (
+            tree(sandbox.canon()),
+            tree(home.join(".local/state/skiman/backups"))
+        ),
+        before
+    );
+    sandbox
+        .skiman()
+        .arg("sync")
+        .assert()
+        .code(0)
+        .stdout_eq("")
+        .stderr_eq("");
+}
+
+/// An app re-creates its links on every update: they read the folder its
+/// registration reads, so neither sync nor the session-start hook says a
+/// word, and adopt has nothing to do.
+#[test]
+fn an_app_that_links_its_skill_again_after_adopt_keeps_sync_and_adopt_quiet() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    ego(&sandbox);
+    assert_eq!(adopt(&sandbox, &["--yes"]).0, 0);
+    // An update replaces Antigravity's link to the canon with its own too.
+    std::fs::remove_file(sandbox.tool_dir(Tool::Antigravity).join("ego-browser")).unwrap();
+    symlink(
+        sandbox.home().join(".local/share/ego/ego-skills"),
+        sandbox.tool_dir(Tool::Antigravity).join("ego-browser"),
+    )
+    .unwrap();
+    link_ego(&sandbox);
+
+    sandbox
+        .skiman()
+        .arg("sync")
+        .assert()
+        .code(0)
+        .stdout_eq("")
+        .stderr_eq("");
+    sandbox
+        .skiman()
+        .args(["sync", "--hook"])
+        .assert()
+        .code(0)
+        .stdout_eq("")
+        .stderr_eq("");
+    let (code, stdout, stderr) = adopt(&sandbox, &["--dry-run"]);
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (0, "nothing to adopt\n", "")
+    );
+    let overview = sandbox.skiman().arg("overview").output().unwrap();
+    let overview = String::from_utf8(overview.stdout).unwrap();
+    assert!(
+        !overview.contains("a link skiman did not make"),
+        "an equivalent link is no unmanaged skill: {overview}"
+    );
+}
+
+/// Until adopt runs, sync reports a foreign skill in an extra skill
+/// directory, and an equivalent link there says nothing.
+#[test]
+fn sync_reports_a_foreign_skill_in_an_extra_skill_directory() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    skill(&sandbox.home().join(".codex/skills/legacy"), "");
+
+    sandbox
+        .skiman()
+        .arg("sync")
+        .assert()
+        .code(0)
+        .stderr_eq(str![[r#"
+warning: foreign skill [..]/home/.codex/skills/legacy is not managed by skiman; bring it in with `skiman adopt legacy` (`--dry-run` shows how first)
+
+"#]]);
+    // Gemini CLI reads ~/.gemini/skills too, so skiman never takes from it.
+    skill(&sandbox.home().join(".gemini/skills/gem"), "");
+    let (code, stdout, _) = adopt(&sandbox, &["--dry-run"]);
+    assert_eq!(code, 0);
+    assert!(!stdout.contains("gem"), "{stdout}");
+}
+
+/// The parent folder is registered once only when its skills are exactly
+/// the linked ones; otherwise each linked skill is a folder of its own, so
+/// no skill the user never linked starts loading.
+#[test]
+fn a_folder_with_a_skill_nobody_linked_registers_each_linked_skill_alone() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let dir = company(&sandbox, &["alpha", "beta"]);
+    skill(&dir.join("draft"), "");
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let manifest = manifest(&sandbox);
+    assert!(
+        manifest.contains("[linked.alpha]\npath = \"~/work/company/skills/alpha\"\n"),
+        "{manifest}"
+    );
+    assert!(
+        manifest.contains("[linked.beta]\npath = \"~/work/company/skills/beta\"\n"),
+        "{manifest}"
+    );
+    assert!(!exists(sandbox.tool_dir(Tool::Antigravity).join("draft")));
+}
+
+#[test]
+fn links_that_name_different_folders_are_left_with_the_ways_on() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let one = skill(&sandbox.home().join("one/tool"), "");
+    let two = sandbox.home().join("two/tool");
+    std::fs::create_dir_all(two.parent().unwrap()).unwrap();
+    symlink(&one, &two).unwrap();
+    symlink(&one, sandbox.tool_dir(Tool::ClaudeCode).join("tool")).unwrap();
+    symlink(&two, sandbox.tool_dir(Tool::Codex).join("tool")).unwrap();
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("its links name different folders")
+            && stderr.contains("skiman linked add <path> --id tool")
+            && stderr.contains("skiman adopt tool --copy"),
+        "{stderr}"
+    );
+    assert!(!manifest(&sandbox).contains("[linked"));
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["tool", "--copy", "--yes"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(sandbox.canon().join("skills/tool/SKILL.md").is_file());
+    assert!(
+        one.join("SKILL.md").is_file(),
+        "the folder stays where it is"
+    );
+}
+
+/// A link whose target is missing under HOME is junk; one whose target is
+/// missing elsewhere may be on a volume that is not mounted, and one that
+/// loops is no target at all: those are left.
+#[test]
+fn only_a_link_whose_target_is_missing_under_home_goes_to_the_backup() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let claude = sandbox.tool_dir(Tool::ClaudeCode);
+    symlink(sandbox.home().join("gone/skill"), claude.join("gone")).unwrap();
+    symlink("/Volumes/skiman-test-unmounted/skill", claude.join("away")).unwrap();
+    symlink("loop", claude.join("loop")).unwrap();
+    symlink(sandbox.home().join("nowhere"), claude.join(".hidden")).unwrap();
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 3, "{stdout}{stderr}");
+    assert!(std::fs::read_link(only_backup(&sandbox).join("claude-code/gone")).is_ok());
+    assert!(!exists(claude.join("gone")) && std::fs::read_link(claude.join("gone")).is_err());
+    for (name, why) in [
+        ("away", "is missing, outside your home folder"),
+        ("loop", "it is a loop of links"),
+    ] {
+        assert!(
+            std::fs::read_link(claude.join(name)).is_ok(),
+            "{name} stays"
+        );
+        let line = format!("{}: ", claude.join(name).display());
+        assert!(
+            stderr.contains(&line) && stderr.contains(why),
+            "{name}: {stderr}"
+        );
+    }
+    assert!(
+        std::fs::read_link(claude.join(".hidden")).is_ok(),
+        "names starting with . are not looked at"
+    );
+}
+
+#[test]
+fn copies_that_differ_are_left_until_from_picks_one() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let one = skill(&sandbox.tool_dir(Tool::ClaudeCode).join("pair"), "one\n");
+    let two = skill(&sandbox.tool_dir(Tool::Codex).join("pair"), "two\n");
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("skill pair has 2 copies that differ")
+            && stderr.contains("skiman adopt pair --from <path>"),
+        "{stderr}"
+    );
+    assert!(!exists(sandbox.canon().join("skills/pair")));
+
+    let from = two.display().to_string();
+    let (code, stdout, stderr) = adopt(&sandbox, &["pair", "--from", &from, "--yes"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(read(sandbox.canon().join("skills/pair/SKILL.md")).ends_with("two\n"));
+    let backup = only_backup(&sandbox);
+    assert!(read(backup.join("claude-code/pair/SKILL.md")).ends_with("one\n"));
+    assert!(read(backup.join("codex/pair/SKILL.md")).ends_with("two\n"));
+    assert_eq!(
+        std::fs::read_link(&one).unwrap(),
+        sandbox.canon().join("skills/pair")
+    );
+}
+
+/// An app writes its skill over skiman's link with other content: adopt
+/// never writes over the canon, and `--from` the canon's folder keeps it.
+#[test]
+fn a_copy_that_differs_from_a_canon_skill_is_left_and_from_the_canon_keeps_the_canon() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    sandbox
+        .skiman()
+        .args(["new", "aside", "-d", "Browse with Aside"])
+        .assert()
+        .code(0);
+    let entry = sandbox.tool_dir(Tool::ClaudeCode).join("aside");
+    std::fs::remove_file(&entry).unwrap();
+    skill(&entry, "Rewritten by the app.\n");
+    let canon_skill = sandbox.canon().join("skills/aside");
+    let before = tree(&canon_skill);
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+    assert_eq!(code, 3, "{stderr}");
+    let way = format!("skiman adopt aside --from {}", canon_skill.display());
+    assert!(
+        stderr.contains("it differs from the canon's skill aside") && stderr.contains(&way),
+        "{stderr}"
+    );
+    assert_eq!(tree(&canon_skill), before);
+
+    // Picking the app's copy over the canon is refused: copy it in by hand.
+    let (code, _, stderr) = adopt(&sandbox, &["aside", "--from", "claude-code", "--yes"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("adopt never writes over it"), "{stderr}");
+
+    let from = canon_skill.display().to_string();
+    let (code, stdout, stderr) = adopt(&sandbox, &["aside", "--from", &from, "--yes"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(tree(&canon_skill), before);
+    assert!(
+        read(only_backup(&sandbox).join("claude-code/aside/SKILL.md"))
+            .ends_with("Rewritten by the app.\n")
+    );
+    assert_eq!(std::fs::read_link(&entry).unwrap(), canon_skill);
+}
+
+/// A skill whose upstream is known is not turned into an own skill, which
+/// would lose where it came from: adopt names the commands that track it.
+#[test]
+fn a_git_clone_and_an_npx_install_are_left_with_the_commands_that_track_them() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let clone = skill(&sandbox.tool_dir(Tool::ClaudeCode).join("cloned"), "");
+    sandbox.git(&clone, ["init", "-q"]);
+    sandbox.git(
+        &clone,
+        [
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/cloned.git",
+        ],
+    );
+    sandbox.git(&clone, ["add", "-A"]);
+    sandbox.git(
+        &clone,
+        [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "v1",
+        ],
+    );
+    let head = sandbox.git(&clone, ["rev-parse", "HEAD"]);
+    skill(&sandbox.tool_dir(Tool::Codex).join("web-design"), "");
+    write(
+        sandbox.state_home().join("skills/.skill-lock.json"),
+        r#"{"version":3,"skills":{"web-design":{"source":"acme/agent-skills","sourceType":"github","sourceUrl":"https://github.com/acme/agent-skills.git","commit":"0123456789abcdef0123456789abcdef01234567","skillPath":"skills/web-design/SKILL.md"}}}"#,
+    );
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    let add = format!(
+        "skiman add https://github.com/acme/cloned.git --ref {}",
+        head.trim()
+    );
+    assert!(
+        stderr.contains("it is a git clone of https://github.com/acme/cloned.git")
+            && stderr.contains(&add),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`npx skills` installed it from https://github.com/acme/agent-skills.git (skills/web-design)")
+            && stderr.contains("skiman add https://github.com/acme/agent-skills/tree/0123456789abcdef0123456789abcdef01234567/skills/web-design --name web-design")
+            && stderr.contains("npx skills remove -g web-design"),
+        "{stderr}"
+    );
+    assert!(!exists(sandbox.canon().join("skills/cloned")));
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["cloned", "--copy", "--yes"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(sandbox.canon().join("skills/cloned/SKILL.md").is_file());
+    assert!(!exists(sandbox.canon().join("skills/cloned/.git")));
+}
+
+/// A third-party skill read from a local folder in a tool directory: its
+/// source is never moved to the backup, or `update` could not read it.
+#[test]
+fn the_local_source_of_a_third_party_skill_is_never_moved() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let source = skill(&sandbox.tool_dir(Tool::Codex).join("pdf"), "");
+    // `add` installs it; its source then holds the name in that directory.
+    sandbox
+        .skiman()
+        .arg("add")
+        .arg(&source)
+        .arg("--yes")
+        .assert()
+        .code(3);
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("third-party skill pdf is read from"),
+        "{stderr}"
+    );
+    assert!(source.join("SKILL.md").is_file());
+}
+
+#[test]
+fn flags_that_need_names_are_usage_errors() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    for (args, said) in [
+        (&["--copy", "--yes"][..], "--copy needs the names"),
+        (&["--group", "g", "--yes"], "--group needs the names"),
+        (
+            &["a", "b", "--from", "codex", "--yes"],
+            "--from needs exactly one skill name",
+        ),
+        (
+            &["a", "--from", "nowhere", "--yes"],
+            "is neither an agent tool id",
+        ),
+    ] {
+        let (code, _, stderr) = adopt(&sandbox, args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert!(stderr.contains(said), "{args:?}: {stderr}");
+    }
+}
+
+/// Killed at any step, an adopt that copies, registers and moves finishes
+/// when run again, ending as a run that was never killed.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn an_adopt_that_copies_registers_and_moves_finishes_when_run_again_after_a_kill() {
+    assert_each_kill_finishes(
+        |sandbox| {
+            init(sandbox);
+            ego(sandbox);
+            skill(&sandbox.tool_dir(Tool::ClaudeCode).join("notes"), "");
+            symlink(
+                sandbox.home().join("gone/skill"),
+                sandbox.tool_dir(Tool::Codex).join("gone"),
+            )
+            .unwrap();
+            ["adopt", "--yes"].map(String::from).to_vec()
+        },
+        &[
+            "adopt:confirmed",
+            "adopt:write:skills/notes",
+            "adopt:copied",
+            "adopt:write:skiman.toml",
+            "adopt:move:codex/gone",
+            "adopt:move:claude-code/notes",
+        ],
+    );
+}

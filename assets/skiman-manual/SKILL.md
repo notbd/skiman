@@ -1,6 +1,6 @@
 ---
 name: skiman-manual
-description: skiman's manual on where this machine's agent skills and global instructions live and how to change them with skiman. Use when asked to create, install, edit, update, remove, rename or disable a skill, to edit the global instructions (CLAUDE.md, AGENTS.md, GEMINI.md), to create a project AGENTS.md, CLAUDE.md, rules file or project skill, to register or remove a linked folder (skills kept outside the canon), or to import an existing setup.
+description: skiman's manual on where this machine's agent skills and global instructions live and how to change them with skiman. Use when asked to create, install, edit, update, remove, rename or disable a skill, to edit the global instructions (CLAUDE.md, AGENTS.md, GEMINI.md), to create a project AGENTS.md, CLAUDE.md, rules file or project skill, to register or remove a linked folder (skills kept outside the canon), to bring in skills that arrived another way (an app, `npx skills`, a README's install steps), or to import an existing setup.
 ---
 
 # skiman manual
@@ -277,17 +277,41 @@ copies every change made in the project into it at each sync.
   inside a project root, its sync reports each ejected item as deleted in
   the mirror: run the eject for that path there too, which only forgets them.
 
-## Bring in a foreign skill
+## Install a skill a README describes
 
-A foreign skill is a skill folder in a tool directory that skiman does not
-own and that is not managed elsewhere; `skiman sync` and `skiman doctor`
-name each one and its tool id. `skiman adopt <name> --from <tool id> --yes`
-(`--group <group>` puts it in a group) copies it into the canon as an own
-skill, moves the original to a backup and links the copy into every
-enabled agent tool. When two tool directories hold a foreign skill of the
-same name, ask the user which one to keep before you adopt either. The
-other one stays where it is, and that tool gets the adopted copy only
-after the other one is moved away and `skiman sync` runs.
+When a skill's README says to install it with `npx skills add`, or to
+copy or clone it into a tool directory, run `skiman add <source>` instead
+(the same `<owner>/<repo>`, git URL or folder): skiman then tracks its
+upstream and links it into every tool.
+
+## Bring in skills that arrived another way
+
+A foreign skill is a skill folder, or a link to one, in a tool directory
+or an extra skill directory that skiman does not own and that is not
+managed elsewhere: an app installed it, a script linked it, a README's
+steps copied it. `skiman sync` and `skiman doctor` name each one.
+
+1. Run `skiman adopt --dry-run`. It prints what adopt would do with each
+   one: register the folder a link leads to as a linked folder, copy a
+   folder into the canon as an own skill, move a duplicate or a dangling
+   link to a backup, and what it leaves, with why.
+2. Show the user the plan, then run `skiman adopt --yes`. Name skills to
+   adopt only those; `--group <group>` puts the named own skills in a group.
+3. For each skill left, follow its message:
+   - Copies that differ, or a copy that differs from the canon's skill:
+     ask the user which one to keep, then run
+     `skiman adopt <name> --from <path of that copy> --yes` (the canon's
+     folder keeps the canon's). Adopt never writes over a skill the canon
+     has: to keep changes from the other copy, copy them into
+     `skills/<name>/` first.
+   - A git clone or a skill `npx skills` installed: run the commands the
+     message names to track its upstream, or ask whether to adopt it as an
+     own skill with `skiman adopt <name> --copy --yes`.
+   - A link adopt cannot register: register its folder with
+     `skiman linked add <path>`, or adopt a copy with `--copy`.
+
+Links an app makes again after adopt, to a folder skiman distributes
+under that name, are equivalent links: sync leaves them without a word.
 
 ## Import an existing setup
 

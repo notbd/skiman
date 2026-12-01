@@ -1,7 +1,8 @@
 //! The skills on this machine that skiman does not manage, for `skiman
 //! overview`: what each present agent tool reads from places other managers
 //! keep ([`SkillsElsewhere`] in [`TOOLS`]), and the skills in its tool
-//! directory that skiman does not own. Read-only: nothing here is changed,
+//! directory and extra skill directories that skiman does not own, except
+//! equivalent links ([`sync::is_equivalent`]). Read-only: nothing here is changed,
 //! and a file another manager writes in a shape this module cannot read
 //! becomes a note, not a failure.
 

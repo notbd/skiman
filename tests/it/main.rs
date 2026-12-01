@@ -7,6 +7,7 @@ mod support;
 mod add;
 mod add_sources;
 mod adopt;
+mod adopt_all;
 mod check;
 mod cli;
 mod cross_filesystem;

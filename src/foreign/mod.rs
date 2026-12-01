@@ -191,6 +191,16 @@ struct Dir {
     real: PathBuf,
 }
 
+/// What step 1 gathers for step 2, by name.
+#[derive(Default)]
+struct Gathered {
+    /// The entries that go on to their name.
+    seen: BTreeMap<String, Vec<Seen>>,
+    /// The real paths of the equivalent links: what `--from` named before
+    /// an adopt stopped after registering their folder.
+    equivalent: BTreeMap<String, Vec<PathBuf>>,
+}
+
 /// One entry that goes on to its name.
 struct Seen {
     path: PathBuf,
@@ -317,10 +327,7 @@ impl Plan {
         // A directory left unread may hold a named entry: none is missing then.
         let mut all_read = plan.left.is_empty();
         let mut found = BTreeSet::new();
-        let mut by_name: BTreeMap<String, Vec<Seen>> = BTreeMap::new();
-        // The equivalent links of each name, by real path: what `--from`
-        // named before an adopt stopped after registering their folder.
-        let mut equivalent: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+        let mut gathered = Gathered::default();
         for dir in &dirs {
             let entries = match sync::read_entries_quietly(&dir.real) {
                 Ok(entries) => entries,
@@ -342,12 +349,7 @@ impl Plan {
                     continue;
                 }
                 let named = !request.names.is_empty();
-                cx.entry(
-                    dir,
-                    (&name, &meta, named),
-                    &mut plan,
-                    (&mut by_name, &mut equivalent),
-                );
+                cx.entry(dir, (&name, &meta, named), &mut plan, &mut gathered);
             }
         }
         for name in request.names.iter().filter(|_| all_read) {
@@ -357,8 +359,8 @@ impl Plan {
                 )));
             }
         }
-        for (name, seen) in by_name {
-            let settled = equivalent.remove(&name).unwrap_or_default();
+        for (name, seen) in gathered.seen {
+            let settled = gathered.equivalent.remove(&name).unwrap_or_default();
             cx.name(&name, (seen, &settled), request, &mut plan)?;
         }
         cx.merge_registrations(&mut plan);
@@ -537,10 +539,7 @@ impl Context<'_> {
         dir: &Dir,
         (name, meta, named): (&OsStr, &std::fs::Metadata, bool),
         plan: &mut Plan,
-        (by_name, equivalent): (
-            &mut BTreeMap<String, Vec<Seen>>,
-            &mut BTreeMap<String, Vec<PathBuf>>,
-        ),
+        gathered: &mut Gathered,
     ) {
         let text = name.to_string_lossy().into_owned();
         let (path, real) = (dir.shown.join(name), dir.real.join(name));
@@ -592,7 +591,7 @@ impl Context<'_> {
                     .get(&text)
                     .is_some_and(|target| sync::is_equivalent(&real, target));
                 if is_equivalent {
-                    equivalent.entry(text).or_default().push(real);
+                    gathered.equivalent.entry(text).or_default().push(real);
                     return;
                 }
                 let Ok(folder) = real.canonicalize() else {
@@ -611,7 +610,7 @@ impl Context<'_> {
                     .is_symlink()
                     .then(|| std::fs::read_link(&real).ok())
                     .flatten();
-                by_name.entry(text).or_default().push(Seen {
+                gathered.seen.entry(text).or_default().push(Seen {
                     path,
                     real,
                     folder,

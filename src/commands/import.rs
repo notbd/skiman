@@ -44,6 +44,7 @@ use crate::layout::{Layout, Placed};
 use crate::linked::{Linked, State};
 use crate::lockfile::{self, LockEntry, Lockfile};
 use crate::manifest::{self, Manifest, SkillEntry, SourceRecord};
+use crate::move_order;
 use crate::ownership::{Entry, Ownership};
 use crate::path_safety::{self, Content};
 use crate::paths::Paths;
@@ -860,8 +861,18 @@ struct Move {
     /// What sync links in its place; `None` when nothing does (a foreign
     /// skill the import folder does not hold).
     link: Option<PathBuf>,
-    /// The [`resolution`] of `real`, which decides the move order.
+    /// The [`move_order::resolution`] of `real`, which decides the move order.
     resolution: Vec<PathBuf>,
+}
+
+impl move_order::Passing for Move {
+    fn real(&self) -> &Path {
+        &self.real
+    }
+
+    fn resolution(&self) -> &[PathBuf] {
+        &self.resolution
+    }
 }
 
 /// What happens to the tool directories and instruction locations. Worked
@@ -947,7 +958,7 @@ impl Plan {
                             continue;
                         }
                         entries.push(Move {
-                            resolution: resolution(&real),
+                            resolution: move_order::resolution(&real),
                             path,
                             real,
                             backup: PathBuf::from(tool.id).join(&name),
@@ -961,7 +972,7 @@ impl Plan {
                 }
             }
         }
-        let order = move_order(&entries).ok_or_else(|| {
+        let order = move_order::order(&entries).ok_or_else(|| {
             Failure::operational(
                 "cannot find an order to move the tool-directory entries in: each one left resolves through another; nothing was changed",
             )
@@ -973,7 +984,7 @@ impl Plan {
         let lines: Vec<String> = sync::installed_tools(home, manifest)
             .map(|tool| tool.tool_dir(home))
             .filter_map(|dir| {
-                let hops = resolution(&dir);
+                let hops = move_order::resolution(&dir);
                 let entry = plan
                     .moves
                     .iter()
@@ -1026,72 +1037,6 @@ impl Plan {
     }
 }
 
-/// The paths `path` passes through when it is resolved like realpath,
-/// component by component from the root: each link met, at its path with
-/// the folders above it already resolved, before its target is resolved in
-/// turn; the folder each `..` leaves, before going up; and where the path
-/// ends. A path with no link and no `..` on the way gives just itself.
-/// After 40 links (links followed, not paths met: a `..` adds a path too)
-/// the rest is taken as it is; canonicalize fails before that, so such an
-/// entry is never a skill.
-fn resolution(path: &Path) -> Vec<PathBuf> {
-    let mut left: Vec<PathBuf> = path
-        .components()
-        .rev()
-        .map(|c| c.as_os_str().into())
-        .collect();
-    let mut at = PathBuf::new();
-    let mut hops = Vec::new();
-    let mut links = 0;
-    while let Some(part) = left.pop() {
-        if part.as_os_str() == ".." {
-            hops.push(at.clone());
-            at.pop();
-            continue;
-        }
-        at.push(&part);
-        if links < 40
-            && let Ok(target) = std::fs::read_link(&at)
-        {
-            links += 1;
-            hops.push(at.clone());
-            at.pop();
-            left.extend(target.components().rev().map(|c| c.as_os_str().into()));
-        }
-    }
-    hops.push(at);
-    hops
-}
-
-/// The order to move the tool-directory entries in, as indexes into
-/// `entries`. An entry passes through another when a path of its
-/// [`resolution`] equals or is below the other's real path; it moves first,
-/// so a run that stops between the two still finds it a skill when it is
-/// run again. Each step takes the first entry left, in the given order (by
-/// tool, then name), that no entry left passes through: a topological
-/// order. Reads no file system. Entries that resolve always leave a next
-/// one, since what each passes through is finite and has no cycle; `None`
-/// when none is left to take, which only a file system changed between the
-/// classification and the resolution can cause.
-fn move_order(entries: &[Move]) -> Option<Vec<usize>> {
-    let passes = |e: usize, m: usize| {
-        e != m
-            && entries[e]
-                .resolution
-                .iter()
-                .any(|hop| hop.starts_with(&entries[m].real))
-    };
-    let mut left: Vec<usize> = (0..entries.len()).collect();
-    let mut order = Vec::new();
-    while !left.is_empty() {
-        let next = left
-            .iter()
-            .position(|&m| !left.iter().any(|&e| passes(e, m)))?;
-        order.push(left.remove(next));
-    }
-    Some(order)
-}
-
 /// Refuses (exit 1) when an original that would be moved to the backup is
 /// or contains a special file (FIFO, socket, device).
 fn refuse_special_files(plan: &Plan) -> Result<(), Failure> {
@@ -1142,7 +1087,7 @@ fn refuse_moving_sources(
         let Ok(source) = written.canonicalize() else {
             continue;
         };
-        let hops = resolution(&written);
+        let hops = move_order::resolution(&written);
         for entry in &plan.moves {
             let folder = std::fs::symlink_metadata(&entry.real).is_ok_and(|meta| meta.is_dir());
             if source.starts_with(&entry.real)
@@ -1567,129 +1512,7 @@ fn take_over(plan: &Plan, backups: &mut Backups, moved: &mut bool) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-
-    use super::{Move, merge_canon_config, move_order, resolution};
-
-    fn entry(path: &str, hops: &[&str]) -> Move {
-        Move {
-            path: path.into(),
-            real: path.into(),
-            backup: PathBuf::new(),
-            link: None,
-            resolution: hops.iter().map(PathBuf::from).collect(),
-        }
-    }
-
-    #[test]
-    fn a_link_to_a_link_to_a_folder_moves_before_both_and_an_entry_nothing_passes_through_moves_first()
-     {
-        // gemini/notes -> agents/notes -> claude/notes
-        let entries = [
-            entry("/h/claude/notes", &["/h/claude/notes"]),
-            entry("/h/claude/old", &["/h/claude/old"]),
-            entry("/h/agents/notes", &["/h/agents/notes", "/h/claude/notes"]),
-            entry(
-                "/h/gemini/notes",
-                &["/h/gemini/notes", "/h/agents/notes", "/h/claude/notes"],
-            ),
-        ];
-        assert_eq!(move_order(&entries), Some(vec![1, 3, 2, 0]));
-    }
-
-    #[test]
-    fn a_link_through_an_alias_moves_before_the_alias_and_the_alias_before_its_folder() {
-        // agents/notes -> claude/alias -> claude/notes
-        let entries = [
-            entry("/h/claude/alias", &["/h/claude/alias", "/h/claude/notes"]),
-            entry("/h/claude/notes", &["/h/claude/notes"]),
-            entry(
-                "/h/agents/notes",
-                &["/h/agents/notes", "/h/claude/alias", "/h/claude/notes"],
-            ),
-        ];
-        assert_eq!(move_order(&entries), Some(vec![2, 0, 1]));
-    }
-
-    #[test]
-    fn a_link_into_a_folder_inside_another_entry_moves_before_that_entry() {
-        let entries = [
-            entry("/h/claude/notes", &["/h/claude/notes"]),
-            entry("/h/agents/deep", &["/h/agents/deep", "/h/claude/notes/sub"]),
-            entry(
-                "/h/agents/outside",
-                &["/h/agents/outside", "/h/elsewhere/x"],
-            ),
-        ];
-        assert_eq!(move_order(&entries), Some(vec![1, 0, 2]));
-    }
-
-    #[test]
-    fn a_link_into_a_folder_below_another_moving_link_moves_before_that_link() {
-        // eee -> mmm/sub, mmm -> nnn -> ddd
-        let entries = [
-            entry("/h/c/ddd", &["/h/c/ddd"]),
-            entry("/h/c/mmm", &["/h/c/mmm", "/h/c/nnn", "/h/c/ddd"]),
-            entry("/h/c/nnn", &["/h/c/nnn", "/h/c/ddd"]),
-            entry(
-                "/h/x/eee",
-                &["/h/x/eee", "/h/c/mmm", "/h/c/nnn", "/h/c/ddd/sub"],
-            ),
-        ];
-        assert_eq!(move_order(&entries), Some(vec![3, 1, 2, 0]));
-    }
-
-    #[test]
-    fn entries_nothing_passes_through_keep_their_order() {
-        let entries = [
-            entry("/h/c/bbb", &["/h/c/bbb"]),
-            entry("/h/c/aaa", &["/h/c/aaa", "/h/elsewhere/aaa"]),
-            entry("/h/x/ccc", &["/h/x/ccc"]),
-        ];
-        assert_eq!(move_order(&entries), Some(vec![0, 1, 2]));
-    }
-
-    #[test]
-    fn entries_that_pass_through_each_other_have_no_order() {
-        let entries = [
-            entry("/h/c/aaa", &["/h/c/aaa", "/h/c/bbb/x"]),
-            entry("/h/c/bbb", &["/h/c/bbb", "/h/c/aaa/y"]),
-            entry("/h/c/ccc", &["/h/c/ccc"]),
-        ];
-        assert_eq!(move_order(&entries), None);
-    }
-
-    fn root() -> (tempfile::TempDir, PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        (temp, root)
-    }
-
-    #[test]
-    fn a_link_whose_target_goes_into_a_folder_and_back_out_passes_through_that_folder() {
-        let (_temp, root) = root();
-        std::fs::create_dir_all(root.join("real")).unwrap();
-        std::fs::create_dir_all(root.join("notes")).unwrap();
-        let link = root.join("link");
-        std::os::unix::fs::symlink(root.join("real/../notes"), &link).unwrap();
-        let hops = resolution(&link);
-        assert!(hops.contains(&root.join("real")), "{hops:?}");
-        assert_eq!(hops.last(), Some(&root.join("notes")));
-    }
-
-    #[test]
-    fn a_link_after_forty_one_dot_dots_in_a_target_is_still_among_the_paths_passed_through() {
-        let (_temp, root) = root();
-        std::fs::create_dir_all(root.join("pad")).unwrap();
-        std::fs::create_dir_all(root.join("real/notes")).unwrap();
-        std::os::unix::fs::symlink(root.join("real"), root.join("bridge")).unwrap();
-        let target = format!("{}/{}bridge/notes", root.display(), "pad/../".repeat(41));
-        let link = root.join("link");
-        std::os::unix::fs::symlink(Path::new(&target), &link).unwrap();
-        let hops = resolution(&link);
-        assert!(hops.contains(&root.join("bridge")), "{hops:?}");
-        assert_eq!(hops.last(), Some(&root.join("real/notes")));
-    }
+    use super::merge_canon_config;
 
     #[test]
     fn merging_the_canons_configuration_into_its_own_result_changes_no_byte() {

@@ -46,12 +46,6 @@ impl Canon {
         })
     }
 
-    /// `skills/<name>` or `skills/<group>/<name>`: the canonical copy of a
-    /// skill, and the target of its links; `skills/<name>` when there is none.
-    pub fn skill_dir(&self, name: &str) -> Result<PathBuf, Failure> {
-        Ok(self.root.join(self.layout()?.path(name)))
-    }
-
     /// Removes the group folders of the skill folder `skill` (relative to
     /// the canon) that nothing is left in, innermost first, printing a
     /// line for each; a skill in no group has none.

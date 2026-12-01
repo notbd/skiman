@@ -210,7 +210,7 @@ pub fn folder_items(linked: &Linked, folder: &Folder) -> Vec<Item> {
             path.clone(),
             "missing",
             format!(
-                "linked folder `{id}` ({}) is not on this machine, so its skills are not distributed",
+                "linked folder `{id}` ({}) is not on this machine, so its skills are not distributed; if it is gone for good, run `skiman linked remove {id}`",
                 path.display()
             ),
             false,

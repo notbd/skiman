@@ -238,13 +238,10 @@ fn a_malformed_registration_still_protects_its_folder() {
         assert!(stderr.contains(&line), "{line}\n{stderr}");
 
         let canon = crate::support::tree(sandbox.canon());
-        let (code, stderr) = run(
-            &sandbox,
-            &["adopt", "old", "--from", "claude-code", "--yes"],
-        );
-        assert_eq!(code, 1, "{stderr}");
+        let (code, stderr) = run(&sandbox, &["adopt", "old", "--yes"]);
+        assert_eq!(code, 3, "{stderr}");
         let line = format!(
-            "{} resolves into linked folder `{id}`",
+            "{}: it leads into linked folder `{id}`",
             claude.join("old").display()
         );
         assert!(stderr.contains(&line), "{line}\n{stderr}");
@@ -879,10 +876,10 @@ fn run(sandbox: &Sandbox, args: &[&str]) -> (i32, String) {
 
 /// An older script's link under another name that resolves into a
 /// registered folder, or into the target of one of its child links: adopt
-/// would copy linked content into the canon, so it refuses and copies
+/// would copy linked content into the canon, so it leaves it and copies
 /// nothing.
 #[test]
-fn adopt_refuses_an_old_link_that_resolves_into_a_linked_folder() {
+fn adopt_leaves_an_old_link_that_resolves_into_a_linked_folder() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let company = folder(&sandbox, "work/company", &["alpha"]);
@@ -898,10 +895,10 @@ fn adopt_refuses_an_old_link_that_resolves_into_a_linked_folder() {
     let before = contents(&[&company, &ext, &claude]);
 
     for name in ["old-alpha", "old-tool"] {
-        let (code, stderr) = run(&sandbox, &["adopt", name, "--from", "claude-code", "--yes"]);
-        assert_eq!(code, 1, "{stderr}");
+        let (code, stderr) = run(&sandbox, &["adopt", name, "--yes"]);
+        assert_eq!(code, 3, "{stderr}");
         let line = format!(
-            "{} resolves into linked folder `company`",
+            "{}: it leads into linked folder `company`",
             claude.join(name).display()
         );
         assert!(stderr.contains(&line), "{line}\n{stderr}");
@@ -911,10 +908,11 @@ fn adopt_refuses_an_old_link_that_resolves_into_a_linked_folder() {
 }
 
 /// A tool directory aliased into a registered folder (which breaks the
-/// registration): an entry there sits inside the folder, so adopt refuses
-/// before it writes the canon and the folder's link stays where it is.
+/// registration): its entries sit inside the folder, so adopt leaves the
+/// whole directory, writes nothing to the canon, and the folder's link
+/// stays where it is.
 #[test]
-fn adopt_refuses_an_entry_that_sits_inside_a_linked_folder() {
+fn adopt_leaves_an_entry_that_sits_inside_a_linked_folder() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let company = sandbox.home().join("work/company");
@@ -928,15 +926,12 @@ fn adopt_refuses_an_entry_that_sits_inside_a_linked_folder() {
     let canon = crate::support::tree(sandbox.canon());
     let before = contents(&[&company, &private]);
 
-    let (code, stderr) = run(
-        &sandbox,
-        &["adopt", "demo", "--from", "claude-code", "--yes"],
-    );
+    let (code, stderr) = run(&sandbox, &["adopt", "demo", "--yes"]);
 
-    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(code, 3, "{stderr}");
     let line = format!(
-        "{} lies in linked folder `company`",
-        company.join("demo").display()
+        "{}: it resolves into linked folder `company`",
+        claude.display()
     );
     assert!(stderr.contains(&line), "{line}\n{stderr}");
     assert_eq!(crate::support::tree(sandbox.canon()), canon);
@@ -948,9 +943,9 @@ fn adopt_refuses_an_entry_that_sits_inside_a_linked_folder() {
 }
 
 /// While a registered folder cannot be listed its child links are
-/// unknown, so adopt refuses any entry.
+/// unknown, so adopt leaves every entry.
 #[test]
-fn adopt_refuses_while_a_linked_folder_cannot_be_read() {
+fn adopt_leaves_every_entry_while_a_linked_folder_cannot_be_read() {
     use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new();
     init(&sandbox);
@@ -964,13 +959,10 @@ fn adopt_refuses_while_a_linked_folder_cannot_be_read() {
     let chmod = |mode| std::fs::set_permissions(&company, std::fs::Permissions::from_mode(mode));
 
     chmod(0o000).unwrap();
-    let (code, stderr) = run(
-        &sandbox,
-        &["adopt", "beta", "--from", "claude-code", "--yes"],
-    );
+    let (code, stderr) = run(&sandbox, &["adopt", "beta", "--yes"]);
     chmod(0o755).unwrap();
 
-    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(code, 3, "{stderr}");
     assert!(
         stderr.contains("linked folder `company` cannot be read"),
         "{stderr}"

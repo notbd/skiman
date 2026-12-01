@@ -84,6 +84,10 @@ _Avoid_: client, host, agent, IDE
 A user-level directory an agent tool reads skills from, such as `~/.claude/skills` or `~/.agents/skills`.
 _Avoid_: target, skill path, install dir
 
+**Extra skill directory** (额外 skill 目录):
+A user-level directory an agent tool also reads skills from, besides its tool directory, that no tool skiman does not fill reads, such as `~/.codex/skills`. skiman links nothing there; `skiman adopt` brings in the foreign skills in it and moves them out as from a tool directory (equivalent links stay).
+_Avoid_: legacy dir, secondary tool directory
+
 **Instruction location** (instruction 位置):
 Where an agent tool reads its global instruction file: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`. skiman links each one to the shared body, `instructions/shared.md`.
 _Avoid_: instruction path, target
@@ -149,8 +153,12 @@ _Avoid_: base, baseline, last hash
 ### Bringing an existing setup in
 
 **Foreign skill** (外来 skill):
-A skill folder in a tool directory that skiman does not own and that is not managed elsewhere.
+A skill folder, or a link to one, in a tool directory or an extra skill directory that skiman does not own, that is not managed elsewhere and that is no equivalent link; `skiman adopt` brings it in.
 _Avoid_: stray skill, unmanaged skill, orphan
+
+**Equivalent link** (等价 link):
+A link skiman did not make, in a tool directory or an extra skill directory, that resolves to the same folder as the skill skiman distributes under its name, such as an app's own link to a registered linked folder. Sync leaves it without a report; it never becomes skiman's.
+_Avoid_: duplicate link, alias, occupied link
 
 **Import folder** (导入文件夹):
 A folder an LLM prepares from an existing setup, laid out exactly like the canon should look after import; skiman checks it with its everyday rules and copies it into the canon.

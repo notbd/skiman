@@ -198,6 +198,25 @@ impl Linked {
         }
     }
 
+    /// The folder a link to `target` in the canon's `linked/` reads: for
+    /// `<canon>/linked/<id>` the registered path, for
+    /// `<canon>/linked/<id>/<name>` its child `name`; `target` itself for
+    /// anything else. An equivalent link is compared with it, so the link
+    /// sync makes in `linked/` need not be there yet.
+    pub fn source(&self, target: &Path) -> PathBuf {
+        let found = self.folders.iter().find_map(|folder| {
+            let link = self.dir.join(&folder.id);
+            let path = folder.path.as_ref()?;
+            if target == link {
+                Some(path.clone())
+            } else {
+                let name = target.strip_prefix(&link).ok()?;
+                (name.components().count() == 1).then(|| path.join(name))
+            }
+        });
+        found.unwrap_or_else(|| target.to_path_buf())
+    }
+
     /// `<canon>/linked`.
     pub fn dir(&self) -> &Path {
         &self.dir
@@ -284,6 +303,24 @@ impl Linked {
                 .expect("a registered folder has a path")
                 .display()
         ))
+    }
+
+    /// The first registration that works in `before` (the registrations
+    /// as they are) and breaks a rule in `self` (the same with new ones
+    /// added), and why: a new registration may not take the place of one
+    /// that works. `linked add` and `adopt` refuse such a registration.
+    pub fn broken_since(&self, before: &Linked) -> Option<(&str, &str)> {
+        before
+            .folders
+            .iter()
+            .filter(|f| !matches!(f.state, State::Broken(_)))
+            .find_map(|was| {
+                let now = self.folders.iter().find(|f| f.id == was.id)?;
+                match &now.state {
+                    State::Broken(why) => Some((now.id.as_str(), why.as_str())),
+                    _ => None,
+                }
+            })
     }
 
     /// Whether `path` (a realpath) could be registered as a linked folder

@@ -96,7 +96,7 @@ fn doctor_lists_every_foreign_entry_on_every_run() {
     let foreign = sandbox.tool_dir(Tool::ClaudeCode).join("pdf");
     skill_folder(&foreign, "pdf");
     let line = format!(
-        "foreign skill {} is not managed by skiman; bring it in with `skiman adopt pdf --from claude-code`",
+        "foreign skill {} is not managed by skiman; bring it in with `skiman adopt pdf` (`--dry-run` shows how first)",
         foreign.display()
     );
     // sync reports it once; after that the hook stays quiet.
@@ -195,11 +195,11 @@ fn doctor_reports_each_problem_in_one_place() {
             home.join(".gemini").display()
         ),
         format!(
-            "{} is occupied by an entry skiman does not own, so skill notes is not linked there; move it away, then run `skiman sync`",
+            "{} is occupied by an entry skiman does not own, so skill notes is not linked there; when it is a copy of that skill, `skiman adopt notes` settles it, otherwise move it away, then run `skiman sync`",
             claude.join("notes").display()
         ),
         format!(
-            "dangling link {} -> {}: skiman does not own it and leaves it alone; delete it if nothing needs it",
+            "dangling link {} -> {}: skiman does not own it; `skiman adopt --dry-run` shows whether adopt moves it to a backup",
             claude.join("old").display(),
             home.join("nowhere").display()
         ),
@@ -208,7 +208,7 @@ fn doctor_reports_each_problem_in_one_place() {
             claude.join("synced").display()
         ),
         format!(
-            "foreign skill {} is not managed by skiman; bring it in with `skiman adopt csv --from codex`",
+            "foreign skill {} is not managed by skiman; bring it in with `skiman adopt csv` (`--dry-run` shows how first)",
             codex.join("csv").display()
         ),
         format!(

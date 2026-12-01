@@ -126,9 +126,9 @@ fn linked_add_refuses_a_place_skiman_writes_spelled_in_another_case() {
 }
 
 /// An older script's link into a folder registered in another case gets no
-/// adopt hint, and adopt refuses to copy it into the canon.
+/// adopt hint, and adopt leaves it rather than copy it into the canon.
 #[test]
-fn adopt_refuses_a_link_into_a_folder_registered_in_another_case() {
+fn adopt_leaves_a_link_into_a_folder_registered_in_another_case() {
     let Some(sandbox) = sandbox() else { return };
     let company = folder(&sandbox, "Work/Company", &["pdf"]);
     append_manifest(&sandbox, "\n[linked.company]\npath = \"~/work/company\"\n");
@@ -141,13 +141,10 @@ fn adopt_refuses_a_link_into_a_folder_registered_in_another_case() {
     assert!(!stderr.contains("skiman linked add"), "{stderr}");
 
     let canon = crate::support::tree(sandbox.canon());
-    let (code, stderr) = run(
-        &sandbox,
-        &["adopt", "old", "--from", "claude-code", "--yes"],
-    );
-    assert_eq!(code, 1, "{stderr}");
+    let (code, stderr) = run(&sandbox, &["adopt", "old", "--yes"]);
+    assert_eq!(code, 3, "{stderr}");
     assert!(
-        stderr.contains("resolves into linked folder `company`"),
+        stderr.contains("it leads into linked folder `company`"),
         "{stderr}"
     );
     assert_eq!(crate::support::tree(sandbox.canon()), canon);

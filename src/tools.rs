@@ -88,6 +88,13 @@ pub struct AgentTool {
     /// Skills this tool reads that `skiman overview` cannot list, each said
     /// as what follows "`<tool id>` also reads".
     pub skills_not_listed: &'static [&'static str],
+    /// User-level folders (relative to `HOME`) the tool also loads skills
+    /// from, besides its tool directory, that no agent tool skiman does not
+    /// fill reads. skiman links nothing there and creates none of them:
+    /// sync reports the foreign skills in them, and `skiman adopt` brings
+    /// those in and moves them out, as from a tool directory. Each lies in
+    /// the tool's presence directory, so no linked folder may overlap it.
+    pub extra_skill_dirs: &'static [&'static str],
     /// Skill names this tool reserves (on top of [`crate::names::RESERVED`]).
     pub reserved_names: &'static [&'static str],
     /// Where the tool's session-start hooks are; `None` when the tool has none.
@@ -109,6 +116,11 @@ impl AgentTool {
 
     pub fn tool_dir(&self, home: &Path) -> PathBuf {
         home.join(self.tool_dir)
+    }
+
+    /// The extra skill directories, as paths.
+    pub fn extra_skill_dirs(&self, home: &Path) -> impl Iterator<Item = PathBuf> {
+        self.extra_skill_dirs.iter().map(move |dir| home.join(dir))
     }
 
     /// Whether the presence directory exists on this machine.
@@ -147,6 +159,7 @@ pub const TOOLS: &[AgentTool] = &[
             },
         ],
         skills_not_listed: &["built-in skills that are not stored on disk"],
+        extra_skill_dirs: &[],
         reserved_names: &["synced"],
         // Phase 1 experiment 5: not on `clear` or `compact`.
         session_hook: Some(SessionHook {
@@ -189,6 +202,8 @@ pub const TOOLS: &[AgentTool] = &[
         // Which plugin versions Codex enables is in its own config, a format
         // skiman does not read.
         skills_not_listed: &["the skills of its plugins in `~/.codex/plugins`"],
+        // Codex 0.166.0 still reads it (`docs/phase1-results.md`, 3c).
+        extra_skill_dirs: &[".codex/skills"],
         reserved_names: &[],
         session_hook: Some(SessionHook {
             file: ".codex/hooks.json",
@@ -226,11 +241,12 @@ pub const TOOLS: &[AgentTool] = &[
         skill_body_size_limit: Some(24000),
         managed_elsewhere: &[],
         skills_elsewhere: &[],
-        // agy 1.5.12 also loads these two folders (`docs/project-scope-evidence.md`).
-        skills_not_listed: &[
-            "the skills in `~/.gemini/skills`",
-            "the skills in `~/.gemini/antigravity-cli/skills`",
-        ],
+        // agy 1.5.12 also loads `~/.gemini/skills` and
+        // `~/.gemini/antigravity-cli/skills` (`docs/project-scope-evidence.md`).
+        // Gemini CLI, which skiman does not fill, reads the first too, so
+        // nothing may be moved out of it: it is not an extra skill directory.
+        skills_not_listed: &["the skills in `~/.gemini/skills`"],
+        extra_skill_dirs: &[".gemini/antigravity-cli/skills"],
         reserved_names: &[],
         // agy 1.5.12 runs it when a conversation starts, at its first prompt,
         // after it has read the skills for that prompt; a skill it links is
@@ -248,6 +264,23 @@ pub const TOOLS: &[AgentTool] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The linked-folder path rules keep a registration out of every
+    /// presence directory; an extra skill directory inside one is kept
+    /// out with it, so the rules need no entry of their own for it.
+    #[test]
+    fn every_extra_skill_directory_lies_in_its_presence_directory() {
+        for tool in TOOLS {
+            for dir in tool.extra_skill_dirs {
+                assert!(
+                    Path::new(dir).starts_with(tool.presence_dir),
+                    "{}: {dir} is outside {}",
+                    tool.id,
+                    tool.presence_dir
+                );
+            }
+        }
+    }
 
     /// `sync` decides what to leave alone from `managed_elsewhere`; a place
     /// the overview lists must be one of them, or the two lists drift apart.

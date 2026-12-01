@@ -200,9 +200,10 @@ fn a_skill_that_cannot_be_probed_changes_no_collision_winner() {
 }
 
 /// A link an older script made for a linked skill resolves to the same
-/// folder: deleting it is safe, and the report prints the command.
+/// folder: an equivalent link, which sync leaves as it is without a word
+/// while it distributes that skill, and links in its place once it is gone.
 #[test]
-fn an_occupied_name_whose_link_resolves_to_the_same_folder_says_it_is_safe_to_delete() {
+fn an_equivalent_link_for_a_linked_skill_is_left_without_a_report() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let company = folder(&sandbox, "work/company", &["alpha"]);
@@ -212,13 +213,13 @@ fn an_occupied_name_whose_link_resolves_to_the_same_folder_says_it_is_safe_to_de
 
     let (code, stderr) = sync(&sandbox);
 
-    assert_eq!(code, 3, "{stderr}");
-    let line = format!(
-        "warning: {} is a link to the same folder as skill alpha, but skiman did not make it; deleting it is safe: rm {}",
-        old.display(),
-        old.display()
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains(&old.display().to_string()), "{stderr}");
+    assert_eq!(
+        target(&sandbox, "alpha"),
+        company.join("alpha"),
+        "left as it is"
     );
-    assert!(stderr.contains(&line), "{line}\n{stderr}");
     std::fs::remove_file(&old).unwrap();
     assert_eq!(sync(&sandbox).0, 0);
     assert_eq!(
@@ -230,7 +231,7 @@ fn an_occupied_name_whose_link_resolves_to_the_same_folder_says_it_is_safe_to_de
 /// An old link under another name that resolves into a registered folder
 /// gets no `skiman adopt` hint, which would copy linked content into the
 /// canon; a link into an unregistered folder outside the canon gets the
-/// `skiman linked add` hint besides the adopt hint.
+/// adopt hint.
 #[test]
 fn a_foreign_link_into_a_registered_folder_gets_no_adopt_hint() {
     let sandbox = Sandbox::new();
@@ -264,9 +265,8 @@ fn a_foreign_link_into_a_registered_folder_gets_no_adopt_hint() {
     let init_stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!init_stderr.contains("hint:"), "{init_stderr}");
     let line = format!(
-        "warning: foreign skill {} is not managed by skiman; bring it in with `skiman adopt beta --from claude-code`, or register the folder it is in with `skiman linked add {}`",
+        "warning: foreign skill {} is not managed by skiman; bring it in with `skiman adopt beta` (`--dry-run` shows how first)",
         dir.join("beta").display(),
-        other.display()
     );
     assert!(stderr.contains(&line), "{line}\n{stderr}");
 }
@@ -450,17 +450,21 @@ fn commands_that_create_a_name_refuse_a_linked_skills_name() {
         assert!(stderr.contains(&taken), "{args:?}: {stderr}");
         assert_eq!(world(&sandbox, &company), before, "{args:?}");
     }
-    // A foreign folder under the linked skill's name in one tool directory.
+    // A foreign folder under the linked skill's name, with other content,
+    // in one tool directory: adopt never writes over a linked skill.
     let antigravity = sandbox.tool_dir(Tool::Antigravity);
     std::fs::remove_file(antigravity.join("alpha")).unwrap();
-    write(antigravity.join("alpha/SKILL.md"), skill_md("alpha"));
-    let before = world(&sandbox, &company);
-    let (code, stderr) = run(
-        &sandbox,
-        &["adopt", "alpha", "--from", "antigravity", "--yes"],
+    write(
+        antigravity.join("alpha/SKILL.md"),
+        format!("{}Edited here.\n", skill_md("alpha")),
     );
-    assert_eq!(code, 1, "{stderr}");
-    assert!(stderr.contains(&taken), "{stderr}");
+    let before = world(&sandbox, &company);
+    let (code, stderr) = run(&sandbox, &["adopt", "alpha", "--yes"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("it differs from the linked skill alpha"),
+        "{stderr}"
+    );
     assert_eq!(world(&sandbox, &company), before);
 
     std::fs::rename(antigravity.join("alpha"), antigravity.join("delta")).unwrap();
@@ -503,18 +507,16 @@ fn commands_that_create_a_group_folder_refuse_a_linked_skills_name() {
     up.commit("v1");
     assert_eq!(sync(&sandbox).0, 0);
     let before = world(&sandbox, &company);
-    for (group, args) in [
-        ("alpha", &["new", "foo", "-d", "Does foo things"][..]),
-        ("office/alpha", &["new", "foo", "-d", "Does foo things"]),
-        ("alpha", &["add", "acme/tool", "--yes"]),
-        (
-            "alpha",
-            &["adopt", "delta", "--from", "antigravity", "--yes"],
-        ),
-        ("alpha", &["mv", "beta"]),
+    // adopt leaves the skill it cannot place (exit 3); the others refuse.
+    for (group, args, exit) in [
+        ("alpha", &["new", "foo", "-d", "Does foo things"][..], 1),
+        ("office/alpha", &["new", "foo", "-d", "Does foo things"], 1),
+        ("alpha", &["add", "acme/tool", "--yes"], 1),
+        ("alpha", &["adopt", "delta", "--yes"], 3),
+        ("alpha", &["mv", "beta"], 1),
     ] {
         let (code, stderr) = run(&sandbox, &[args, &["--group", group]].concat());
-        assert_eq!(code, 1, "{args:?} {group}: {stderr}");
+        assert_eq!(code, exit, "{args:?} {group}: {stderr}");
         let line = format!(
             "`{group}` cannot be a group: `alpha` is a linked skill in {}, in linked folder `company`",
             company.join("alpha").display()
@@ -592,22 +594,8 @@ fn names_kept_for_an_unreadable_folder_stay_taken() {
             kept,
         ),
         (&["mv", "beta", "--group", "alpha"], kept),
-        (
-            &["adopt", "alpha", "--from", "antigravity", "--yes"],
-            unknown,
-        ),
-        (
-            &[
-                "adopt",
-                "delta",
-                "--from",
-                "antigravity",
-                "--yes",
-                "--group",
-                "alpha",
-            ],
-            kept,
-        ),
+        (&["adopt", "alpha", "--yes"], unknown),
+        (&["adopt", "delta", "--yes", "--group", "alpha"], unknown),
     ] {
         let outcome = run(&sandbox, args);
         refused.push((args, why, outcome, world(&sandbox, &company)));
@@ -616,7 +604,9 @@ fn names_kept_for_an_unreadable_folder_stay_taken() {
     chmod(0o755).unwrap();
 
     for (args, why, (code, stderr), after) in refused {
-        assert_eq!(code, 1, "{args:?}: {stderr}");
+        // adopt leaves what it cannot bring in (exit 3); the others refuse.
+        let exit = if args[0] == "adopt" { 3 } else { 1 };
+        assert_eq!(code, exit, "{args:?}: {stderr}");
         assert!(stderr.contains(why), "{args:?}: {stderr}");
         assert_eq!(after, before, "{args:?}");
     }
@@ -642,11 +632,7 @@ fn commands_check_the_group_again_after_waiting_for_input() {
     for (args, prompt, answer) in [
         (&["new", "foo"][..], "Description: ", "Does foo things"),
         (&["add", "acme/tool"], "Install skill tool? [y/N] ", "y"),
-        (
-            &["adopt", "delta", "--from", "antigravity"],
-            "Adopt skill delta? [y/N] ",
-            "y",
-        ),
+        (&["adopt", "delta"], "Adopt? [y/N] ", "y"),
     ] {
         let sandbox = Sandbox::new();
         init(&sandbox);
@@ -665,10 +651,16 @@ fn commands_check_the_group_again_after_waiting_for_input() {
         let (code, rest) = pty.wait();
 
         assert_eq!(code, 1, "{args:?}: {rest}");
-        let line = format!(
-            "`alpha` cannot be a group: `alpha` is a linked skill in {}, in linked folder `company`",
-            company.join("alpha").display()
-        );
+        // adopt makes its plan again, which now differs.
+        let line = if args[0] == "adopt" {
+            "the tool directories or the canon changed after adopt read them; nothing was changed"
+                .to_owned()
+        } else {
+            format!(
+                "`alpha` cannot be a group: `alpha` is a linked skill in {}, in linked folder `company`",
+                company.join("alpha").display()
+            )
+        };
         assert!(rest.contains(&line), "{args:?}: {line}\n{rest}");
         assert!(!sandbox.canon().join("skills/alpha").exists(), "{args:?}");
         assert_eq!(

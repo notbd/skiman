@@ -1,7 +1,8 @@
 //! The skills on this machine that skiman does not manage, for `skiman
 //! overview`: what each present agent tool reads from places other managers
 //! keep ([`SkillsElsewhere`] in [`TOOLS`]), and the skills in its tool
-//! directory that skiman does not own. Read-only: nothing here is changed,
+//! directory and extra skill directories that skiman does not own, except
+//! equivalent links ([`sync::is_equivalent`]). Read-only: nothing here is changed,
 //! and a file another manager writes in a shape this module cannot read
 //! becomes a note, not a failure.
 
@@ -11,9 +12,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::canon::Canon;
+use crate::linked::Linked;
+use crate::manifest::Manifest;
 use crate::ownership::{Entry, Ownership};
 use crate::paths::Paths;
 use crate::project::root::written_form;
+use crate::sync;
 use crate::tools::{SkillsElsewhere, TOOLS};
 
 /// One skill folder another manager keeps, or nobody known does.
@@ -49,6 +53,13 @@ const ANOTHER_MANAGER: &str = "another manager";
 pub fn find(paths: &Paths, repo: &Canon) -> Found {
     let home = paths.home();
     let ownership = Ownership::new(paths, repo, None);
+    // An equivalent link reads a skill skiman distributes: not listed here.
+    let distributed = Manifest::load(repo)
+        .map(|manifest| {
+            let linked = Linked::read(home, repo, &manifest);
+            sync::distributed(paths, repo, &manifest, &linked)
+        })
+        .unwrap_or_default();
     let mut found = Collected::default();
     let present = || TOOLS.iter().filter(|tool| tool.is_present(home));
     for tool in present() {
@@ -80,30 +91,52 @@ pub fn find(paths: &Paths, repo: &Canon) -> Found {
         }
     }
     for tool in present() {
-        let Ok(real_dir) = tool.tool_dir(home).canonicalize() else {
-            continue;
-        };
-        let Ok(entries) = std::fs::read_dir(&real_dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.path().symlink_metadata() else {
-                continue;
-            };
-            let owner = match ownership.classify(&real_dir, &entry.file_name(), &meta) {
-                Entry::Foreign if meta.is_symlink() => FOREIGN_LINK,
-                Entry::Foreign => FOREIGN_FOLDER,
-                Entry::ManagedElsewhere => ANOTHER_MANAGER,
-                Entry::Owned(_) | Entry::NotASkill | Entry::Moved(_) => continue,
-            };
-            // A managed-elsewhere folder that is not itself a skill (claude.ai's
-            // `synced`) is listed through its place, if at all.
-            if entry.path().join("SKILL.md").is_file() {
-                found.add(&entry.path(), None, owner, tool.id, true);
-            }
+        let dirs = std::iter::once(tool.tool_dir(home)).chain(tool.extra_skill_dirs(home));
+        for dir in dirs {
+            list_dir(&dir, tool.id, (&ownership, &distributed), &mut found);
         }
     }
     found.finish()
+}
+
+/// Adds the skills in the tool or extra skill directory `dir` of the tool
+/// `tool` that skiman does not own and that are not equivalent links.
+fn list_dir(
+    dir: &Path,
+    tool: &'static str,
+    (ownership, distributed): (&Ownership, &BTreeMap<String, PathBuf>),
+    found: &mut Collected,
+) {
+    let Ok(real_dir) = dir.canonicalize() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&real_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        let equivalent = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| distributed.get(name))
+            .is_some_and(|target| sync::is_equivalent(&entry.path(), target));
+        if equivalent {
+            continue;
+        }
+        let owner = match ownership.classify(&real_dir, &entry.file_name(), &meta) {
+            Entry::Foreign if meta.is_symlink() => FOREIGN_LINK,
+            Entry::Foreign => FOREIGN_FOLDER,
+            Entry::ManagedElsewhere => ANOTHER_MANAGER,
+            Entry::Owned(_) | Entry::NotASkill | Entry::Moved(_) => continue,
+        };
+        // A managed-elsewhere folder that is not itself a skill (claude.ai's
+        // `synced`) is listed through its place, if at all.
+        if entry.path().join("SKILL.md").is_file() {
+            found.add(&entry.path(), None, owner, tool, true);
+        }
+    }
 }
 
 #[derive(Default)]

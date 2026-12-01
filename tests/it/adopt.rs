@@ -1,5 +1,7 @@
-//! `skiman adopt <name> --from <tool id>`: copy a foreign skill into the
-//! canon, move the original entry to a backup, link the copy.
+//! `skiman adopt [<name>...]`: bring the foreign skills of the tool
+//! directories in, each the way it fits, moving the originals to a backup.
+//! The whole-machine cases (linked folders, duplicates, dangling links,
+//! extra skill directories, `--from`) are in `adopt_all.rs`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -98,7 +100,7 @@ linked [..]/home/.gemini/config/skills/notes
 }
 
 #[test]
-fn adopt_of_a_foreign_symlink_moves_the_link_as_a_link_and_never_touches_its_target() {
+fn adopt_copy_of_a_foreign_symlink_moves_the_link_as_a_link_and_never_touches_its_target() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let target = sandbox.home().join("elsewhere/ext-skill");
@@ -110,7 +112,7 @@ fn adopt_of_a_foreign_symlink_moves_the_link_as_a_link_and_never_touches_its_tar
 
     sandbox
         .skiman()
-        .args(["adopt", "ext", "--from", "codex", "--yes"])
+        .args(["adopt", "ext", "--copy", "--yes"])
         .assert()
         .code(0)
         .stdout_eq(str![[r#"
@@ -139,18 +141,12 @@ linked [..]/home/.gemini/config/skills/ext
 }
 
 #[test]
-fn adopt_refuses_every_name_conflict_and_changes_nothing() {
+fn adopt_leaves_every_name_conflict_and_changes_nothing() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let repo = sandbox.canon();
     for name in [
-        "dangling",
-        "tabled",
-        "locked",
-        "snapped",
-        "Bad_Name",
-        "skiman-manual",
-        "synced",
+        "dangling", "tabled", "locked", "snapped", "Bad_Name", "synced",
     ] {
         write(
             sandbox
@@ -181,14 +177,12 @@ fn adopt_refuses_every_name_conflict_and_changes_nothing() {
         ("locked", "skiman.lock already has an entry for locked"),
         ("snapped", "upstream/snapped already exists"),
         ("Bad_Name", "is not a valid skill name"),
-        ("skiman-manual", "is a reserved skill name"),
-        ("synced", "is a reserved skill name"),
     ] {
         let assert = sandbox
             .skiman()
-            .args(["adopt", name, "--from", "claude-code", "--yes"])
+            .args(["adopt", name, "--yes"])
             .assert()
-            .code(1)
+            .code(3)
             .stdout_eq("");
         let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
         assert!(stderr.contains(message), "{name}: {stderr}");
@@ -198,10 +192,35 @@ fn adopt_refuses_every_name_conflict_and_changes_nothing() {
         );
         assert_eq!(world(&sandbox), before, "{name} changed something");
     }
+    // A folder in place of skiman's own link to its manual: a reserved name.
+    let manual = sandbox.tool_dir(Tool::ClaudeCode).join("skiman-manual");
+    std::fs::remove_file(&manual).unwrap();
+    write(manual.join("SKILL.md"), skill_md("skiman-manual"));
+    let assert = sandbox
+        .skiman()
+        .args(["adopt", "skiman-manual", "--yes"])
+        .assert()
+        .code(3);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(stderr.contains("is a reserved skill name"), "{stderr}");
+    std::fs::remove_dir_all(&manual).unwrap();
+    sandbox.skiman().arg("sync").assert().code(0);
+    // claude.ai sync keeps `synced`.
+    sandbox
+        .skiman()
+        .args(["adopt", "synced", "--yes"])
+        .assert()
+        .code(3)
+        .stderr_eq(str![[r#"
+...
+warning: [..]/home/.claude/skills/synced: it is managed by another tool; skiman leaves it alone
+
+"#]]);
+    assert_eq!(world(&sandbox), before);
 }
 
 #[test]
-fn adopt_refuses_a_foreign_skill_with_a_symlink_inside_and_changes_nothing() {
+fn adopt_leaves_a_foreign_skill_with_a_symlink_inside_and_changes_nothing() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let dir = sandbox.tool_dir(Tool::ClaudeCode).join("notes");
@@ -211,9 +230,9 @@ fn adopt_refuses_a_foreign_skill_with_a_symlink_inside_and_changes_nothing() {
 
     let assert = sandbox
         .skiman()
-        .args(["adopt", "notes", "--from", "claude-code", "--yes"])
+        .args(["adopt", "notes", "--yes"])
         .assert()
-        .code(1)
+        .code(3)
         .stdout_eq("");
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
     assert!(stderr.contains("hosts"), "{stderr}");
@@ -222,7 +241,7 @@ fn adopt_refuses_a_foreign_skill_with_a_symlink_inside_and_changes_nothing() {
 }
 
 #[test]
-fn adopt_refuses_a_foreign_skill_that_breaks_a_rule_and_leaves_no_copy() {
+fn adopt_leaves_a_foreign_skill_that_breaks_a_rule_and_writes_no_copy() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let dir = sandbox.tool_dir(Tool::ClaudeCode).join("notes");
@@ -235,12 +254,12 @@ fn adopt_refuses_a_foreign_skill_that_breaks_a_rule_and_leaves_no_copy() {
 
     sandbox
         .skiman()
-        .args(["adopt", "notes", "--from", "claude-code", "--yes"])
+        .args(["adopt", "notes", "--yes"])
         .assert()
-        .code(1)
+        .code(3)
         .stdout_eq("")
         .stderr_eq(str![[r#"
-error: refusing to write content that breaks the rules:
+warning: [..]/home/.claude/skills/notes: refusing to write content that breaks the rules:
   skills/notes/SKILL.md:3: description-length: [..]
 
 "#]]);
@@ -272,7 +291,7 @@ fn files_inside_a_dot_git_folder_do_not_count_toward_the_file_limit() {
 }
 
 #[test]
-fn adopt_refuses_a_foreign_skill_over_the_file_limit_and_changes_nothing() {
+fn adopt_leaves_a_foreign_skill_over_the_file_limit_and_changes_nothing() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let dir = sandbox.tool_dir(Tool::ClaudeCode).join("notes");
@@ -284,12 +303,12 @@ fn adopt_refuses_a_foreign_skill_over_the_file_limit_and_changes_nothing() {
 
     sandbox
         .skiman()
-        .args(["adopt", "notes", "--from", "claude-code", "--yes"])
+        .args(["adopt", "notes", "--yes"])
         .assert()
-        .code(1)
+        .code(3)
         .stdout_eq("")
         .stderr_eq(str![[r#"
-error: [..]/home/.claude/skills/notes holds more than 1000 files; a skill may hold at most 1000
+warning: [..]/home/.claude/skills/notes: [..]/home/.claude/skills/notes holds more than 1000 files; a skill may hold at most 1000
 
 "#]]);
     assert_eq!(world(&sandbox), before);
@@ -387,15 +406,21 @@ error: missing flag without a terminal: --yes
 }
 
 #[test]
-fn with_a_terminal_adopt_shows_the_files_and_asks() {
+fn with_a_terminal_adopt_shows_the_plan_and_asks() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     foreign_notes(&sandbox);
     let before = world(&sandbox);
 
-    let mut pty = sandbox.skiman_pty(["adopt", "notes", "--from", "claude-code"]);
-    let shown = pty.expect("Adopt skill notes? [y/N] ");
-    assert!(shown.contains("scripts/run.sh"), "{shown}");
+    let mut pty = sandbox.skiman_pty(["adopt"]);
+    let shown = pty.expect("Adopt? [y/N] ");
+    assert!(
+        shown.contains("copy ~/.claude/skills/notes to skills/notes as own skill notes")
+            && shown.contains(
+                "move ~/.claude/skills/notes to the backup: copied into the canon as notes"
+            ),
+        "{shown}"
+    );
     pty.send_line("n");
     let (code, rest) = pty.wait();
     assert_eq!(code, 1, "{rest}");
@@ -403,7 +428,7 @@ fn with_a_terminal_adopt_shows_the_files_and_asks() {
     assert_eq!(world(&sandbox), before);
 
     let mut pty = sandbox.skiman_pty(["adopt", "notes", "--from", "claude-code"]);
-    pty.expect("Adopt skill notes? [y/N] ");
+    pty.expect("Adopt? [y/N] ");
     pty.send_line("y");
     let (code, rest) = pty.wait();
     assert_eq!(code, 0, "{rest}");
@@ -411,7 +436,7 @@ fn with_a_terminal_adopt_shows_the_files_and_asks() {
 }
 
 #[test]
-fn adopt_refuses_an_entry_that_is_missing_owned_or_not_a_skill() {
+fn adopt_refuses_a_missing_name_leaves_a_named_non_skill_and_has_nothing_to_do_for_an_owned_one() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     sandbox
@@ -425,25 +450,31 @@ fn adopt_refuses_an_entry_that_is_missing_owned_or_not_a_skill() {
     );
     let before = world(&sandbox);
 
-    for (name, message) in [
-        ("absent", "has no entry"),
-        ("plain", "is not a skill folder"),
-    ] {
-        let assert = sandbox
-            .skiman()
-            .args(["adopt", name, "--from", "claude-code", "--yes"])
-            .assert()
-            .code(1)
-            .stdout_eq("");
-        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
-        assert!(stderr.contains(message), "{name}: {stderr}");
-    }
-    // An owned link is refused as taken: skills/mine exists.
     sandbox
         .skiman()
-        .args(["adopt", "mine", "--from", "claude-code", "--yes"])
+        .args(["adopt", "absent", "--yes"])
         .assert()
-        .code(1);
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(str![[r#"
+error: no tool directory or extra skill directory has an entry `absent`; nothing was changed
+
+"#]]);
+    sandbox
+        .skiman()
+        .args(["adopt", "plain", "--yes"])
+        .assert()
+        .code(3)
+        .stderr_eq(str![[r#"
+warning: [..]/home/.claude/skills/plain: it is not a skill folder (a folder, or a link to one, holding SKILL.md)
+
+"#]]);
+    sandbox
+        .skiman()
+        .args(["adopt", "mine", "--yes"])
+        .assert()
+        .code(0)
+        .stdout_eq("nothing to adopt\n");
     sandbox
         .skiman()
         .args(["adopt", "notes", "--from", "cursor", "--yes"])
@@ -516,15 +547,19 @@ fn an_adopt_killed_at_any_step_finishes_when_run_again() {
                 .map(String::from)
                 .to_vec()
         },
-        &["adopt:write:skills/notes", "adopt:placed"],
+        &[
+            "adopt:write:skills/notes",
+            "adopt:copied",
+            "adopt:move:claude-code/notes",
+        ],
     );
 }
 
 /// A foreign folder that holds what an installed third-party skill of the
-/// same name holds is no adopt stopped part-way: the skill's records take
-/// the name.
+/// same name holds is a duplicate: it goes to the backup, and the skill's
+/// link takes its place.
 #[test]
-fn adopt_of_a_copy_of_an_installed_third_party_skill_is_refused() {
+fn adopt_of_a_copy_of_an_installed_third_party_skill_moves_it_to_the_backup() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     let up = sandbox.upstream("acme/pdf");
@@ -542,17 +577,19 @@ fn adopt_of_a_copy_of_an_installed_third_party_skill_is_refused() {
         let text = read(sandbox.canon().join("skills/pdf").join(file));
         write(entry.join(file), text);
     }
-    let before = world(&sandbox);
+    let copy = tree(&entry);
 
-    let adopt = sandbox
+    sandbox
         .skiman()
-        .args(["adopt", "pdf", "--from", "claude-code", "--yes"])
+        .args(["adopt", "pdf", "--yes"])
         .assert()
-        .code(1);
-    let stderr = String::from_utf8_lossy(&adopt.get_output().stderr).into_owned();
-    assert!(
-        stderr.contains("the name `pdf` is taken: skiman.toml already has a [skills.pdf] table"),
-        "{stderr}"
-    );
-    assert_eq!(world(&sandbox), before);
+        .code(0)
+        .stdout_eq(str![[r#"
+moved [..]/home/.claude/skills/pdf to [..]/state/skiman/backups/[..]/claude-code/pdf
+linked [..]/home/.claude/skills/pdf
+
+"#]])
+        .stderr_eq("");
+    assert_eq!(tree(only_backup(&sandbox).join("claude-code/pdf")), copy);
+    assert_linked(&sandbox, "pdf");
 }

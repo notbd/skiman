@@ -408,7 +408,7 @@ linked [..]/home/.gemini/config/skills/notes
 
 "#]])
         .stderr_eq(str![[r#"
-warning: [..]/home/.claude/skills/notes is occupied by an entry skiman does not own, so skill notes is not linked there; move it away, then run `skiman sync`
+warning: [..]/home/.claude/skills/notes is occupied by an entry skiman does not own, so skill notes is not linked there; when it is a copy of that skill, `skiman adopt notes` settles it, otherwise move it away, then run `skiman sync`
 
 "#]]);
 }

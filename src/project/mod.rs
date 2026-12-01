@@ -50,7 +50,7 @@ pub fn paused_by(repo: &crate::canon::Canon, linked: &crate::linked::Linked) -> 
 }
 
 pub fn shell_quote(text: &str) -> String {
-    let plain = |b: u8| !b.is_ascii() || b.is_ascii_alphanumeric() || b"/._-~+,@%=".contains(&b);
+    let plain = |b: u8| !b.is_ascii() || b.is_ascii_alphanumeric() || b"/._-~+,@%=:".contains(&b);
     if !text.is_empty() && text.bytes().all(plain) {
         text.to_owned()
     } else {

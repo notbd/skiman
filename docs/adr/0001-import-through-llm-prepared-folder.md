@@ -7,3 +7,5 @@ skiman's core job is managing, installing and updating skills and global instruc
 - **Built-in recognisers in skiman** (spec v8's source detection and its general-purpose `skiman adopt`): every new setup shape needs a code change, and some shapes will always be missed. v1 keeps only a narrow `skiman adopt` that copies one named foreign skill from a tool directory into the skill repo; it recognises nothing on its own.
 - **An action-list import plan** ("register this folder as third-party", "drop that copy"): a second format for skiman to define and validate, and the user has to imagine the result instead of seeing it.
 - **Let the LLM move files directly**: no preview, not reproducible, hard to audit.
+
+Skills that arrive after the canon exists are settled by `skiman adopt`, whose narrow recognisers only read facts and fall back to an own-skill copy: [ADR 0014](0014-adopt-settles-every-skill-that-arrived-another-way.md).

@@ -47,7 +47,7 @@ fn a_missing_folder_is_reported_once_its_links_go_and_come_back_with_it() {
     assert_eq!(code, 0);
     let missing = |path: &str| {
         format!(
-            "skiman: linked folder `company` ({}) is not on this machine, so its skills are not distributed\n",
+            "skiman: linked folder `company` ({}) is not on this machine, so its skills are not distributed; if it is gone for good, run `skiman linked remove company`\n",
             home.join(path).display()
         )
     };

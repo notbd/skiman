@@ -123,6 +123,10 @@ pub struct Move {
     pub why: Why,
     /// What it was when the plan read it; it moves only while it still is.
     pub was: Was,
+    /// The device and inode of the folder it is in: it moves only while
+    /// that folder is still the one the plan read, so a directory replaced
+    /// by a link meanwhile (into a linked folder, say) moves nothing.
+    pub dir: (u64, u64),
     resolution: Vec<PathBuf>,
 }
 
@@ -190,7 +194,25 @@ struct Seen {
     backup: PathBuf,
     /// The link's target, as written; `None` for a folder.
     link: Option<PathBuf>,
-    files: Vec<SnapshotFile>,
+    /// Its content as [`read_copy`] reads it, or why it cannot be read: a
+    /// link that is only registered needs none.
+    files: Result<Vec<SnapshotFile>, String>,
+    /// The device and inode of the folder it is in.
+    dir: (u64, u64),
+}
+
+impl Seen {
+    /// Whether `self` and `other` are one copy: the same folder, or folders
+    /// holding the same files.
+    fn same(&self, other: &Seen) -> bool {
+        self.folder == other.folder
+            || matches!((&self.files, &other.files), (Ok(a), Ok(b)) if a == b)
+    }
+
+    /// Whether it holds exactly `files`.
+    fn holds(&self, files: &[SnapshotFile]) -> bool {
+        self.files.as_deref().is_ok_and(|own| own == files)
+    }
 }
 
 /// A skill of the canon or a linked folder that has a name.
@@ -243,7 +265,9 @@ impl Plan {
             canon,
         };
         let mut plan = Plan::default();
-        let dirs = dirs(paths.home(), &manifest, &mut plan);
+        let dirs = cx.dirs(&mut plan);
+        // A directory left unread may hold a named entry: none is missing then.
+        let all_read = plan.left.is_empty();
         let mut found = BTreeSet::new();
         let mut by_name: BTreeMap<String, Vec<Seen>> = BTreeMap::new();
         for dir in &dirs {
@@ -269,7 +293,7 @@ impl Plan {
                 cx.entry(dir, (&name, &meta, named), &mut plan, &mut by_name);
             }
         }
-        for name in &request.names {
+        for name in request.names.iter().filter(|_| all_read) {
             if !found.contains(name) {
                 return Err(Failure::refused(format!(
                     "no tool directory or extra skill directory has an entry `{name}`; nothing was changed"
@@ -281,6 +305,7 @@ impl Plan {
         }
         cx.merge_registrations(&mut plan);
         cx.check_registrations(&mut plan);
+        plan.check_groups();
         plan.order(&dirs)?;
         Ok(plan)
     }
@@ -297,6 +322,42 @@ impl Plan {
         });
     }
 
+    /// Leaves each planned copy whose group folder has the name of a skill
+    /// this run registers: each passed its checks against the canon as it
+    /// is, but together a group and a skill would share a name.
+    fn check_groups(&mut self) {
+        let registered: BTreeSet<&str> = self
+            .registrations
+            .iter()
+            .flat_map(|r| r.names.iter().map(String::as_str))
+            .collect();
+        let clashing: Vec<(String, String)> = self
+            .copies
+            .iter()
+            .filter_map(|copy| {
+                let group = copy.skill.strip_prefix("skills/")?.rsplit_once('/')?.0;
+                let folder = group.split('/').find(|f| registered.contains(f))?;
+                Some((copy.name.clone(), folder.to_owned()))
+            })
+            .collect();
+        for (name, folder) in clashing {
+            let at = self
+                .copies
+                .iter()
+                .position(|c| c.name == name)
+                .expect("planned");
+            let copy = self.copies.remove(at);
+            self.moves
+                .retain(|m| !matches!(&m.why, Why::Copied(n) if *n == name));
+            self.left(
+                &copy.from,
+                format!(
+                    "`{folder}` cannot be a group: this run registers a linked skill of that name; adopt {name} into another group"
+                ),
+            );
+        }
+    }
+
     /// Orders the moves ([`move_order`]) and refuses (exit 1) a plan that
     /// moves an entry a directory it reads resolves through.
     fn order(&mut self, dirs: &[Dir]) -> Result<(), Failure> {
@@ -310,7 +371,8 @@ impl Plan {
         let lines: Vec<String> = dirs
             .iter()
             .filter_map(|dir| {
-                let hops = move_order::resolution(&dir.shown);
+                let mut hops = on_disk_resolution(&dir.shown);
+                hops.push(dir.real.clone());
                 let entry = self
                     .moves
                     .iter()
@@ -330,29 +392,6 @@ impl Plan {
             lines.join("\n")
         )))
     }
-}
-
-/// The tool directories, then the extra skill directories, of the
-/// installed tools, each real directory once (the first tool that reads it
-/// names it). A missing one is passed over; one that cannot be resolved is
-/// left with why.
-fn dirs(home: &Path, manifest: &Manifest, plan: &mut Plan) -> Vec<Dir> {
-    let mut dirs: Vec<Dir> = Vec::new();
-    let tools: Vec<&'static AgentTool> = sync::installed_tools(home, manifest).collect();
-    let all = tools.iter().map(|tool| (*tool, tool.tool_dir(home))).chain(
-        tools
-            .iter()
-            .flat_map(|tool| tool.extra_skill_dirs(home).map(move |dir| (*tool, dir))),
-    );
-    for (tool, shown) in all {
-        match shown.canonicalize() {
-            Ok(real) if dirs.iter().any(|d| d.real == real) => {}
-            Ok(real) => dirs.push(Dir { tool, shown, real }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => plan.left(&shown, format!("cannot resolve it: {e}")),
-        }
-    }
-    dirs
 }
 
 /// The local folders the canon's third-party skills are read from: each
@@ -378,6 +417,46 @@ fn local_sources(paths: &Paths, manifest: &Manifest) -> Vec<(String, PathBuf, Ve
 }
 
 impl Context<'_> {
+    /// The tool directories, then the extra skill directories, of the
+    /// installed tools, each real directory once (the first tool that reads
+    /// it names it). A missing one is passed over; one that cannot be
+    /// resolved, or that resolves into the canon or a linked folder, is
+    /// left with why: adopt takes nothing from it.
+    fn dirs(&self, plan: &mut Plan) -> Vec<Dir> {
+        let home = self.paths.home();
+        let mut dirs: Vec<Dir> = Vec::new();
+        let tools: Vec<&'static AgentTool> = sync::installed_tools(home, self.manifest).collect();
+        let all = tools.iter().map(|tool| (*tool, tool.tool_dir(home))).chain(
+            tools
+                .iter()
+                .flat_map(|tool| tool.extra_skill_dirs(home).map(move |dir| (*tool, dir))),
+        );
+        for (tool, shown) in all {
+            match shown.canonicalize() {
+                Ok(real) if dirs.iter().any(|d| d.real == real) => {}
+                Ok(real) if real.starts_with(&self.canon) => plan.left(
+                    &shown,
+                    format!(
+                        "it resolves into the canon ({}), so adopt takes nothing from it",
+                        real.display()
+                    ),
+                ),
+                Ok(real) if let Some(found) = self.linked.reaches_into(&real) => plan.left(
+                    &shown,
+                    format!(
+                        "it resolves into linked folder `{}` ({}), so adopt takes nothing from it",
+                        found.id,
+                        real.display()
+                    ),
+                ),
+                Ok(real) => dirs.push(Dir { tool, shown, real }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => plan.left(&shown, format!("cannot resolve it: {e}")),
+            }
+        }
+        dirs
+    }
+
     /// Step 1 for the entry `name` (metadata `meta`) of `dir`.
     /// `named` when the user named the entry: then one that is not a skill
     /// folder is left with why, instead of passed over.
@@ -391,6 +470,9 @@ impl Context<'_> {
         let text = name.to_string_lossy().into_owned();
         let (path, real) = (dir.shown.join(name), dir.real.join(name));
         let backup = backup_path(self.paths.home(), dir, name);
+        let Some(id) = dir_id(&dir.real) else {
+            return;
+        };
         let entry = self.ownership.classify(&dir.real, name, meta);
         match entry {
             Entry::ManagedElsewhere if named => plan.left(
@@ -414,17 +496,18 @@ impl Context<'_> {
                     plan.left(&path, why);
                 } else {
                     plan.moves.push(Move {
-                        resolution: move_order::resolution(&real),
+                        resolution: on_disk_resolution(&real),
                         path,
                         real,
                         backup,
                         why: Why::CutShort,
                         was: Was::CutShort,
+                        dir: id,
                     });
                 }
             }
             Entry::NotASkill if meta.is_symlink() => {
-                self.dangling(path, real, backup, plan);
+                self.dangling((path, real, backup, id), plan);
             }
             Entry::NotASkill if named => plan.left(
                 &path,
@@ -451,13 +534,7 @@ impl Context<'_> {
                     plan.left(&path, rename_by_hand(&refusal, &path));
                     return;
                 }
-                let files = match read_copy(&folder, &text) {
-                    Ok(files) => files,
-                    Err(failure) => {
-                        plan.left(&path, failure.message);
-                        return;
-                    }
-                };
+                let files = read_copy(&folder, &text).map_err(|f| f.message);
                 let link = meta
                     .is_symlink()
                     .then(|| std::fs::read_link(&real).ok())
@@ -469,6 +546,7 @@ impl Context<'_> {
                     backup,
                     link,
                     files,
+                    dir: id,
                 });
             }
         }
@@ -491,6 +569,12 @@ impl Context<'_> {
             return Some(format!(
                 "it lies in linked folder `{}`, which skiman never moves anything out of",
                 found.id
+            ));
+        }
+        if real.starts_with(&self.canon) {
+            return Some(format!(
+                "it lies in the canon ({}), which adopt never moves anything out of",
+                real.display()
             ));
         }
         if let Some(folder) = folder {
@@ -531,7 +615,11 @@ impl Context<'_> {
     /// to its target stops at a missing component under HOME; left when it
     /// stops anywhere else, loops or cannot be read; nothing when it leads
     /// to something that is not a skill folder.
-    fn dangling(&self, path: PathBuf, real: PathBuf, backup: PathBuf, plan: &mut Plan) {
+    fn dangling(
+        &self,
+        (path, real, backup, id): (PathBuf, PathBuf, PathBuf, (u64, u64)),
+        plan: &mut Plan,
+    ) {
         let resolution = resolve(&real);
         let Ok(target) = std::fs::read_link(&real) else {
             return;
@@ -545,12 +633,13 @@ impl Context<'_> {
                 match self.protected(&real, None) {
                     Some(why) => plan.left(&path, why),
                     None => plan.moves.push(Move {
-                        resolution: move_order::resolution(&real),
+                        resolution: on_disk_resolution(&real),
                         path,
                         real,
                         backup,
                         why: Why::Dangling,
                         was: Was::Link(target),
+                        dir: id,
                     }),
                 }
             }
@@ -642,7 +731,7 @@ impl Context<'_> {
             Some(Picked::Entry(i)) => {
                 let mut seen = seen;
                 let keep = seen.remove(i);
-                let (same, other) = seen.into_iter().partition(|s| s.files == keep.files);
+                let (same, other) = seen.into_iter().partition(|s| s.same(&keep));
                 let mut keep_all: Vec<Seen> = same;
                 keep_all.insert(0, keep);
                 (keep_all, other)
@@ -652,7 +741,22 @@ impl Context<'_> {
             }
             None => (seen, Vec::new()),
         };
-        if keep.iter().any(|s| s.files != keep[0].files) {
+        // Copies of one folder need no reading; copies of several do.
+        let unreadable: Vec<&Seen> = keep.iter().filter(|s| s.files.is_err()).collect();
+        if keep.iter().any(|s| s.folder != keep[0].folder) && !unreadable.is_empty() {
+            for s in &keep {
+                let why = match &s.files {
+                    Err(why) => why.clone(),
+                    Ok(_) => format!(
+                        "another copy of skill {name} cannot be read ({}), so adopt cannot tell whether they differ",
+                        unreadable[0].path.display()
+                    ),
+                };
+                plan.left(&s.path, why);
+            }
+            return Ok(());
+        }
+        if keep.iter().any(|s| !s.same(&keep[0])) {
             let home = self.paths.home();
             let list: Vec<String> = keep
                 .iter()
@@ -671,14 +775,17 @@ impl Context<'_> {
             return Ok(());
         }
         for loser in losers {
-            plan.moves
-                .push(moved(loser, Why::NotPicked(name.to_owned())));
+            match &loser.files {
+                Err(why) if loser.link.is_none() => plan.left(&loser.path, why.clone()),
+                _ => plan
+                    .moves
+                    .push(moved(loser, Why::NotPicked(name.to_owned()))),
+            }
         }
         if !request.copy && self.register(name, &keep, plan) {
             return Ok(());
         }
         if !request.copy
-            && request.from.is_none()
             && let Some(why) = self.upstream(name, &keep)
         {
             for s in &keep {
@@ -701,7 +808,9 @@ impl Context<'_> {
     ) {
         let keep_existing = matches!(picked, Some(Picked::Existing));
         for s in seen {
-            if s.files == existing.files {
+            if let Err(why) = &s.files {
+                plan.left(&s.path, why.clone());
+            } else if s.holds(&existing.files) {
                 let why = Why::Duplicate {
                     name: name.to_owned(),
                     disabled: existing.disabled,
@@ -809,7 +918,7 @@ impl Context<'_> {
                 "it is a git clone of {} at {}; to track that upstream, run `{}`, then `skiman adopt {name}` (this clone goes to the backup when it has no changes of its own); {copy}",
                 clone.url,
                 &clone.commit[..12.min(clone.commit.len())],
-                clone.add_command(name, &s.files)
+                clone.add_command(name)
             ))
         })
     }
@@ -819,7 +928,15 @@ impl Context<'_> {
     /// backup. A copy that breaks a rule is left with why.
     fn copy(&self, name: &str, keep: Vec<Seen>, group: Option<&str>, plan: &mut Plan) {
         let skill = skill_path(group, name);
-        let files = keep[0].files.clone();
+        let files = match &keep[0].files {
+            Ok(files) => files.clone(),
+            Err(why) => {
+                for s in &keep {
+                    plan.left(&s.path, why.clone());
+                }
+                return;
+            }
+        };
         if let Some(group) = group
             && let Err(refusal) = names::check_group(self.paths, self.repo, group, name)
         {
@@ -1085,7 +1202,7 @@ fn pick(
                     "the directories of `{id}` hold no foreign copy of skill {name}"
                 )));
             };
-            if held.iter().any(|&i| seen[i].files != seen[first].files) {
+            if held.iter().any(|&i| !seen[i].same(&seen[first])) {
                 return Err(refused(format!(
                     "the copies of skill {name} in the directories of `{id}` differ; give the path of the one to keep"
                 )));
@@ -1127,7 +1244,7 @@ fn pick(
         }
     };
     if let Some(existing) = existing {
-        if seen[entry].files == existing.files {
+        if seen[entry].holds(&existing.files) {
             return Ok(Picked::Existing);
         }
         return Err(refused(format!(
@@ -1144,18 +1261,45 @@ fn moved(s: Seen, why: Why) -> Move {
     moved_ref(&s, why)
 }
 
+/// The move of `s`, a link or a folder whose content was read.
 fn moved_ref(s: &Seen, why: Why) -> Move {
     Move {
-        resolution: move_order::resolution(&s.real),
+        resolution: on_disk_resolution(&s.real),
         path: s.path.clone(),
         real: s.real.clone(),
         backup: s.backup.clone(),
         why,
-        was: match &s.link {
-            Some(target) => Was::Link(target.clone()),
-            None => Was::Folder(s.files.clone()),
+        was: match (&s.link, &s.files) {
+            (Some(target), _) => Was::Link(target.clone()),
+            (None, Ok(files)) => Was::Folder(files.clone()),
+            (None, Err(_)) => unreachable!("a folder moves only once its content was read"),
         },
+        dir: s.dir,
     }
+}
+
+/// The device and inode of the folder `dir`, a realpath.
+pub fn dir_id(dir: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    meta.is_dir().then(|| (meta.dev(), meta.ino()))
+}
+
+/// [`move_order::resolution`] of `path`, with each path on the way also
+/// spelled as it is on disk, so that a link typed in another letter case
+/// than the folder it passes through still counts as passing through it.
+fn on_disk_resolution(path: &Path) -> Vec<PathBuf> {
+    let mut hops = move_order::resolution(path);
+    let spelled: Vec<PathBuf> = hops
+        .iter()
+        .map(|hop| crate::fsutil::realpath_as_far_as_exists(hop))
+        .collect();
+    for hop in spelled {
+        if !hops.contains(&hop) {
+            hops.push(hop);
+        }
+    }
+    hops
 }
 
 /// Where the entry `name` of `dir` goes in the backup: `<tool id>/<name>`
@@ -1303,19 +1447,13 @@ struct Clone {
 }
 
 impl Clone {
-    /// `skiman add <url> --ref <commit>`, with `--name` when the skill's own
-    /// name differs from `name`.
-    fn add_command(&self, name: &str, files: &[SnapshotFile]) -> String {
-        let own = files
-            .iter()
-            .find(|f| f.path == "SKILL.md")
-            .and_then(|f| SkillMd::parse("SKILL.md", &f.content).ok())
-            .and_then(|md| md.name().map(str::to_owned));
-        let rename = match own {
-            Some(own) if own == name => String::new(),
-            _ => format!(" --name {name}"),
-        };
-        format!("skiman add {} --ref {}{rename}", self.url, self.commit)
+    /// `skiman add <url> --ref <commit> --name <name>`: the clone's commit,
+    /// installed under the entry's name, whatever its `SKILL.md` says.
+    fn add_command(&self, name: &str) -> String {
+        format!(
+            "skiman add {} --ref {} --name {name}",
+            self.url, self.commit
+        )
     }
 }
 

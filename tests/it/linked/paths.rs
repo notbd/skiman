@@ -908,8 +908,9 @@ fn adopt_leaves_an_old_link_that_resolves_into_a_linked_folder() {
 }
 
 /// A tool directory aliased into a registered folder (which breaks the
-/// registration): an entry there sits inside the folder, so adopt leaves
-/// it, writes nothing to the canon, and the folder's link stays where it is.
+/// registration): its entries sit inside the folder, so adopt leaves the
+/// whole directory, writes nothing to the canon, and the folder's link
+/// stays where it is.
 #[test]
 fn adopt_leaves_an_entry_that_sits_inside_a_linked_folder() {
     let sandbox = Sandbox::new();
@@ -929,8 +930,8 @@ fn adopt_leaves_an_entry_that_sits_inside_a_linked_folder() {
 
     assert_eq!(code, 3, "{stderr}");
     let line = format!(
-        "{}: it lies in linked folder `company`",
-        claude.join("demo").display()
+        "{}: it resolves into linked folder `company`",
+        claude.display()
     );
     assert!(stderr.contains(&line), "{line}\n{stderr}");
     assert_eq!(crate::support::tree(sandbox.canon()), canon);

@@ -19,7 +19,7 @@ use crate::change::{self, Change, Want};
 use crate::commands::linked::{ignore_linked, write_manifest};
 use crate::commands::{confirm, has_terminal};
 use crate::failure::{Failure, finish};
-use crate::foreign::{From, Left, Move, Plan, Registration, Request, Was, Why, read_copy};
+use crate::foreign::{From, Left, Move, Plan, Registration, Request, Was, Why, dir_id, read_copy};
 use crate::manifest;
 use crate::paths::Paths;
 use crate::project::root;
@@ -204,18 +204,24 @@ fn write_canon(
     Ok(())
 }
 
-/// Whether the entry is still what the plan read: the same link target,
-/// or a folder holding the same files.
+/// Whether the entry is still what the plan read: in the same folder (by
+/// device and inode, reached through no link: a directory replaced by a
+/// link meanwhile could lead into a linked folder), and the same link
+/// target, or a folder holding the same files.
 fn is_as_read(entry: &Move) -> bool {
-    match &entry.was {
-        Was::Link(target) => std::fs::read_link(&entry.real).is_ok_and(|now| now == *target),
-        Was::Folder(files) => {
-            let name = entry.real.file_name().unwrap_or_default().to_string_lossy();
-            std::fs::symlink_metadata(&entry.real).is_ok_and(|m| m.is_dir())
-                && read_copy(&entry.real, &name).is_ok_and(|now| now == *files)
+    let same_dir = entry.real.parent().is_some_and(|parent| {
+        parent.canonicalize().is_ok_and(|real| real == parent) && dir_id(parent) == Some(entry.dir)
+    });
+    same_dir
+        && match &entry.was {
+            Was::Link(target) => std::fs::read_link(&entry.real).is_ok_and(|now| now == *target),
+            Was::Folder(files) => {
+                let name = entry.real.file_name().unwrap_or_default().to_string_lossy();
+                std::fs::symlink_metadata(&entry.real).is_ok_and(|m| m.is_dir())
+                    && read_copy(&entry.real, &name).is_ok_and(|now| now == *files)
+            }
+            Was::CutShort => std::fs::symlink_metadata(&entry.real).is_ok(),
         }
-        Was::CutShort => std::fs::symlink_metadata(&entry.real).is_ok(),
-    }
 }
 
 /// Prints what `plan` does and leaves, paths under HOME with `~`.

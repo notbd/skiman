@@ -576,3 +576,192 @@ fn an_adopt_that_copies_registers_and_moves_finishes_when_run_again_after_a_kill
         ],
     );
 }
+
+/// A tool directory replaced by a link into a linked folder after the plan
+/// was made: the entry the plan read is gone from its folder, so nothing
+/// is moved, and above all nothing out of the linked folder.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn a_directory_replaced_by_a_link_after_the_plan_moves_nothing_out_of_a_linked_folder() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let company = sandbox.home().join("work/skills");
+    let protected = skill(&company.join("notes"), "");
+    sandbox
+        .skiman()
+        .args(["linked", "add", "~/work/skills", "--id", "company"])
+        .assert()
+        .code(0);
+    let claude = sandbox.tool_dir(Tool::ClaudeCode);
+    std::fs::remove_file(claude.join("notes")).unwrap();
+    skill(&claude.join("notes"), "");
+    let swap = format!(
+        "mv '{0}' '{0}.aside' && ln -s '{1}' '{0}'",
+        claude.display(),
+        company.display()
+    );
+
+    let output = sandbox
+        .skiman()
+        .args(["adopt", "--yes"])
+        .env("SKIMAN_TEST_HOOK", "adopt:move:claude-code/notes")
+        .env("SKIMAN_TEST_HOOK_RUN", &swap)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("it changed after adopt read it"),
+        "{stderr}"
+    );
+    assert!(
+        protected.join("SKILL.md").is_file(),
+        "the linked skill stays"
+    );
+    assert!(
+        claude
+            .with_extension("aside")
+            .join("notes/SKILL.md")
+            .is_file()
+    );
+}
+
+/// A read directory that resolves into the canon is not read: nothing in
+/// the canon is a foreign skill or junk.
+#[test]
+fn a_directory_that_resolves_into_the_canon_is_left() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let codex = sandbox.tool_dir(Tool::Codex);
+    std::fs::remove_dir_all(&codex).unwrap();
+    std::fs::create_dir_all(sandbox.canon().join("skills")).unwrap();
+    symlink(sandbox.canon().join("skills"), &codex).unwrap();
+    let gone = sandbox.canon().join("skills/gone");
+    symlink(sandbox.home().join("missing"), &gone).unwrap();
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("it resolves into the canon"), "{stderr}");
+    assert!(
+        std::fs::read_link(&gone).is_ok(),
+        "the link in the canon stays"
+    );
+}
+
+/// On a volume that ignores case, a directory typed in another case than
+/// the entry it passes through still passes through it: adopt refuses
+/// before it writes, as for the same path typed as on disk.
+#[test]
+fn a_directory_through_a_moving_entry_typed_in_another_case_refuses_the_run() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let claude = sandbox.tool_dir(Tool::ClaudeCode);
+    skill(&claude.join("bbb"), "");
+    skill(&claude.join("bbb/extra/child"), "");
+    if !claude.join("BBB").exists() {
+        return; // a volume that tells case apart: no alias to test
+    }
+    let codex = sandbox.tool_dir(Tool::Codex);
+    std::fs::remove_dir_all(&codex).unwrap();
+    symlink(claude.join("BBB/extra"), &codex).unwrap();
+    let before = tree(&claude);
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("lead through an entry adopt would move"),
+        "{stderr}"
+    );
+    assert_eq!(tree(&claude), before);
+}
+
+/// A group folder this run makes may not take the name of a skill this run
+/// registers: the copy that asked for it is left, the registration goes on.
+#[test]
+fn a_group_named_like_a_skill_this_run_links_leaves_the_copy() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let foo = skill(&sandbox.home().join("external/foo"), "");
+    symlink(&foo, sandbox.tool_dir(Tool::ClaudeCode).join("foo")).unwrap();
+    skill(&sandbox.tool_dir(Tool::ClaudeCode).join("bar"), "");
+
+    let (code, _, stderr) = adopt(&sandbox, &["foo", "bar", "--group", "foo", "--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("`foo` cannot be a group: this run registers a linked skill"),
+        "{stderr}"
+    );
+    assert!(manifest(&sandbox).contains("[linked.foo]"));
+    assert!(!exists(sandbox.canon().join("skills/foo")));
+    // No group took the linked skill's name: sync has no collision to report.
+    sandbox.skiman().arg("sync").assert().code(0);
+}
+
+/// Picking a copy with `--from` does not drop a known upstream: only
+/// `--copy` does, and the command it names installs under the entry's name.
+#[test]
+fn from_keeps_a_known_upstream_and_copy_drops_it() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let clone = sandbox.tool_dir(Tool::ClaudeCode).join("renamed");
+    write(clone.join("SKILL.md"), skill_md("original"));
+    sandbox.git(&clone, ["init", "-q"]);
+    sandbox.git(
+        &clone,
+        [
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/original.git",
+        ],
+    );
+    sandbox.git(&clone, ["add", "-A"]);
+    sandbox.git(
+        &clone,
+        [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "v1",
+        ],
+    );
+
+    let (code, _, stderr) = adopt(&sandbox, &["renamed", "--from", "claude-code", "--yes"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("--name renamed`"), "{stderr}");
+    assert!(!exists(sandbox.canon().join("skills/renamed")));
+
+    let (code, stdout, stderr) = adopt(
+        &sandbox,
+        &["renamed", "--from", "claude-code", "--copy", "--yes"],
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(sandbox.canon().join("skills/renamed/SKILL.md").is_file());
+}
+
+/// A folder kept elsewhere that `linked add` accepts is registered even
+/// when its content could not be copied into the canon (a link inside):
+/// adopt copies none of it.
+#[test]
+fn a_folder_kept_elsewhere_with_a_link_inside_is_registered() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let notes = skill(&sandbox.home().join("external/notes"), "");
+    symlink("SKILL.md", notes.join("alias")).unwrap();
+    symlink(&notes, sandbox.tool_dir(Tool::ClaudeCode).join("notes")).unwrap();
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(manifest(&sandbox).contains("[linked.notes]\npath = \"~/external/notes\"\n"));
+}

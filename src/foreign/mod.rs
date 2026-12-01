@@ -281,6 +281,9 @@ struct Context<'a> {
     sources: Vec<(String, PathBuf, Vec<PathBuf>)>,
     /// The canon's realpath.
     canon: PathBuf,
+    /// The realpaths of the directories adopt reads: a folder in one is
+    /// no folder kept elsewhere, whatever links lead there.
+    read: Vec<PathBuf>,
 }
 
 impl Plan {
@@ -297,7 +300,7 @@ impl Plan {
             .root()
             .canonicalize()
             .unwrap_or_else(|_| repo.root().to_path_buf());
-        let cx = Context {
+        let mut cx = Context {
             paths,
             repo,
             manifest: &manifest,
@@ -306,13 +309,18 @@ impl Plan {
             sources: local_sources(paths, &manifest),
             linked,
             canon,
+            read: Vec::new(),
         };
         let mut plan = Plan::default();
         let dirs = cx.dirs(&mut plan);
+        cx.read = dirs.iter().map(|d| d.real.clone()).collect();
         // A directory left unread may hold a named entry: none is missing then.
         let mut all_read = plan.left.is_empty();
         let mut found = BTreeSet::new();
         let mut by_name: BTreeMap<String, Vec<Seen>> = BTreeMap::new();
+        // The equivalent links of each name, by real path: what `--from`
+        // named before an adopt stopped after registering their folder.
+        let mut equivalent: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
         for dir in &dirs {
             let entries = match sync::read_entries_quietly(&dir.real) {
                 Ok(entries) => entries,
@@ -334,7 +342,12 @@ impl Plan {
                     continue;
                 }
                 let named = !request.names.is_empty();
-                cx.entry(dir, (&name, &meta, named), &mut plan, &mut by_name);
+                cx.entry(
+                    dir,
+                    (&name, &meta, named),
+                    &mut plan,
+                    (&mut by_name, &mut equivalent),
+                );
             }
         }
         for name in request.names.iter().filter(|_| all_read) {
@@ -345,7 +358,8 @@ impl Plan {
             }
         }
         for (name, seen) in by_name {
-            cx.name(&name, seen, request, &mut plan)?;
+            let settled = equivalent.remove(&name).unwrap_or_default();
+            cx.name(&name, (seen, &settled), request, &mut plan)?;
         }
         cx.merge_registrations(&mut plan);
         cx.check_registrations(&mut plan);
@@ -417,21 +431,29 @@ impl Plan {
         })?;
         let moves = std::mem::take(&mut self.moves);
         self.moves = order.into_iter().map(|i| moves[i].clone()).collect();
+        // A read directory, or a folder this run registers, that leads
+        // through a moving entry would lead nowhere once it moved.
+        let through = |path: &Path, real: Option<&Path>| {
+            let mut hops = on_disk_resolution(path);
+            hops.extend(real.map(Path::to_path_buf));
+            let entry = self
+                .moves
+                .iter()
+                .find(|m| hops.iter().any(|hop| hop.starts_with(&m.real)))?;
+            Some(format!(
+                "  {}: through {}",
+                path.display(),
+                entry.path.display()
+            ))
+        };
         let lines: Vec<String> = dirs
             .iter()
-            .filter_map(|dir| {
-                let mut hops = on_disk_resolution(&dir.shown);
-                hops.push(dir.real.clone());
-                let entry = self
-                    .moves
+            .filter_map(|dir| through(&dir.shown, Some(&dir.real)))
+            .chain(
+                self.registrations
                     .iter()
-                    .find(|m| hops.iter().any(|hop| hop.starts_with(&m.real)))?;
-                Some(format!(
-                    "  {}: through {}",
-                    dir.shown.display(),
-                    entry.path.display()
-                ))
-            })
+                    .filter_map(|r| through(&r.path, None)),
+            )
             .collect();
         if lines.is_empty() {
             return Ok(());
@@ -457,10 +479,11 @@ fn local_sources(paths: &Paths, manifest: &Manifest) -> Vec<(String, PathBuf, Ve
         let Ok(root) = upstream::local_root(paths, &record.url) else {
             continue;
         };
+        // Kept while the folder is missing too (an unmounted drive): the
+        // link to it is still its source.
         let written = upstream::join(&root, &record.path);
-        if let Ok(real) = written.canonicalize() {
-            sources.push((name, real, on_disk_resolution(&written)));
-        }
+        let real = written.canonicalize().unwrap_or_else(|_| spelled(&written));
+        sources.push((name, real, on_disk_resolution(&written)));
     }
     sources
 }
@@ -514,7 +537,10 @@ impl Context<'_> {
         dir: &Dir,
         (name, meta, named): (&OsStr, &std::fs::Metadata, bool),
         plan: &mut Plan,
-        by_name: &mut BTreeMap<String, Vec<Seen>>,
+        (by_name, equivalent): (
+            &mut BTreeMap<String, Vec<Seen>>,
+            &mut BTreeMap<String, Vec<PathBuf>>,
+        ),
     ) {
         let text = name.to_string_lossy().into_owned();
         let (path, real) = (dir.shown.join(name), dir.real.join(name));
@@ -561,11 +587,12 @@ impl Context<'_> {
             Entry::NotASkill if named => plan.left(&path, NOT_A_SKILL.to_owned()),
             Entry::NotASkill => {}
             Entry::Foreign => {
-                let equivalent = self
+                let is_equivalent = self
                     .distributed
                     .get(&text)
                     .is_some_and(|target| sync::is_equivalent(&real, target));
-                if equivalent {
+                if is_equivalent {
+                    equivalent.entry(text).or_default().push(real);
                     return;
                 }
                 let Ok(folder) = real.canonicalize() else {
@@ -745,10 +772,11 @@ impl Context<'_> {
     }
 
     /// Step 2 for the entries `seen` of the name `name`.
+    /// `settled` holds the real paths of the name's equivalent links.
     fn name(
         &self,
         name: &str,
-        seen: Vec<Seen>,
+        (seen, settled): (Vec<Seen>, &[PathBuf]),
         request: &Request,
         plan: &mut Plan,
     ) -> Result<(), Failure> {
@@ -767,7 +795,13 @@ impl Context<'_> {
             }
         };
         let picked = match &request.from {
-            Some(from) => Some(pick(name, &seen, existing.as_ref(), from, self.paths)?),
+            Some(from) => Some(pick(
+                name,
+                (&seen, settled),
+                existing.as_ref(),
+                from,
+                self.paths,
+            )?),
             None => None,
         };
         if let Some(existing) = existing {
@@ -910,9 +944,11 @@ impl Context<'_> {
                     _ => plan.moves.push(moved(s, Why::NotPicked(name.to_owned()))),
                 }
             }
-            for s in seen.iter().filter(|s| s.same(kept)) {
+            // The picked entry itself last, for the same reason.
+            for s in seen.iter().filter(|s| s.same(kept) && s.real != kept.real) {
                 plan.moves.push(moved(s, Why::Copied(name.to_owned())));
             }
+            plan.moves.push(moved(kept, Why::Copied(name.to_owned())));
             return;
         }
         let keep_existing = matches!(picked, Some(Picked::Existing));
@@ -960,6 +996,17 @@ impl Context<'_> {
         }
     }
 
+    /// Whether `path` lies outside every directory adopt reads (as spelled
+    /// and resolved) and could be registered as a linked folder.
+    fn elsewhere(&self, path: &Path) -> bool {
+        let real = crate::fsutil::realpath_as_far_as_exists(path);
+        self.linked.admits(path)
+            && !self
+                .read
+                .iter()
+                .any(|dir| path.starts_with(dir) || real.starts_with(dir))
+    }
+
     /// Plans a linked folder for the skill `name` when every link of `keep`
     /// names the same folder kept outside the read directories and the
     /// canon (the first such hop on its way: [`hops`]); the real folders of
@@ -967,7 +1014,7 @@ impl Context<'_> {
     /// leads to such a folder; when the links disagree, the entries are left.
     fn register(&self, name: &str, keep: &[Seen], plan: &mut Plan) -> Option<Outcome> {
         let links: Vec<&Seen> = keep.iter().filter(|s| s.link.is_some()).collect();
-        if !links.iter().any(|s| self.linked.admits(&s.folder)) {
+        if !links.iter().any(|s| self.elsewhere(&s.folder)) {
             return None;
         }
         let chosen: Vec<Option<PathBuf>> = links
@@ -975,7 +1022,7 @@ impl Context<'_> {
             .map(|s| {
                 hops(&s.real, &s.folder)
                     .into_iter()
-                    .find(|hop| self.linked.admits(hop))
+                    .find(|hop| self.elsewhere(hop))
             })
             .collect();
         let first = chosen.first().cloned().flatten();
@@ -1104,7 +1151,9 @@ impl Context<'_> {
             files,
             replaces: false,
         });
-        for s in &keep {
+        // The first entry, the one `--from` picked, moves last: a run stopped
+        // before it moved still finds it where `--from` names it.
+        for s in keep.iter().skip(1).chain(keep.first()) {
             plan.moves.push(moved(s, Why::Copied(name.to_owned())));
         }
         Outcome::Planned
@@ -1301,7 +1350,7 @@ enum Picked {
 /// (adopt never writes over those).
 fn pick(
     name: &str,
-    seen: &[Seen],
+    (seen, settled): (&[Seen], &[PathBuf]),
     existing: Option<&Existing>,
     from: &Keep,
     paths: &Paths,
@@ -1327,6 +1376,14 @@ fn pick(
                         .is_some_and(|p| dirs.iter().any(|d| d == p))
                 })
                 .collect();
+            // An equivalent link there is the skill's own folder already:
+            // an adopt that stopped after registering it picked it.
+            let settled_there = settled
+                .iter()
+                .any(|real| real.parent().is_some_and(|p| dirs.iter().any(|d| d == p)));
+            if held.is_empty() && settled_there && existing.is_some() {
+                return Ok(Picked::Existing);
+            }
             let Some(&first) = held.first() else {
                 return Err(refused(format!(
                     "the directories of `{id}` hold no foreign copy of skill {name}"
@@ -1351,6 +1408,13 @@ fn pick(
                 .parent()
                 .and_then(|p| p.canonicalize().ok())
                 .map(|p| p.join(given.file_name().unwrap_or_default()));
+            if existing.is_some()
+                && settled
+                    .iter()
+                    .any(|real| real == given || spelled.as_ref() == Some(real))
+            {
+                return Ok(Picked::Existing);
+            }
             let found = seen.iter().position(|s| {
                 s.path == *given || s.real == *given || spelled.as_ref() == Some(&s.real)
             });

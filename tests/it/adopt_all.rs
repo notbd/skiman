@@ -1125,3 +1125,115 @@ fn a_named_adopt_over_a_directory_it_cannot_read_says_so() {
     let line = format!("{}: cannot read it", "~/.claude/skills");
     assert!(stdout.contains(&line), "{stdout}");
 }
+
+/// A folder an extra skill directory is a link to is read through that
+/// directory, so it is no folder kept elsewhere: adopt copies it in rather
+/// than register a folder its own plan moves away.
+#[test]
+fn a_folder_inside_an_aliased_extra_directory_is_copied_not_registered() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let external = sandbox.home().join("external");
+    skill(&external.join("foo"), "");
+    symlink(&external, sandbox.home().join(".codex/skills")).unwrap();
+    symlink(
+        external.join("foo"),
+        sandbox.tool_dir(Tool::ClaudeCode).join("foo"),
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!manifest(&sandbox).contains("[linked"), "{stdout}");
+    assert!(sandbox.canon().join("skills/foo/SKILL.md").is_file());
+    for tool in Tool::ALL {
+        assert_eq!(
+            std::fs::read_link(sandbox.tool_dir(tool).join("foo")).unwrap(),
+            sandbox.canon().join("skills/foo")
+        );
+    }
+}
+
+/// A local source whose folder is missing for a while (an unmounted
+/// drive) is still a source: the link to it is left, not moved as junk.
+#[test]
+fn a_local_source_whose_folder_is_missing_for_a_while_is_never_moved() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let external = skill(&sandbox.home().join("external/foo"), "");
+    let link = sandbox.tool_dir(Tool::ClaudeCode).join("foo");
+    symlink(&external, &link).unwrap();
+    sandbox
+        .skiman()
+        .arg("add")
+        .arg(&link)
+        .args(["--name", "foo", "--yes"])
+        .output()
+        .unwrap();
+    let away = sandbox.home().join("away");
+    std::fs::rename(sandbox.home().join("external"), &away).unwrap();
+
+    let (code, _, stderr) = adopt(&sandbox, &["foo", "--yes"]);
+    std::fs::rename(&away, sandbox.home().join("external")).unwrap();
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("third-party skill foo is read from"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_link(&link).unwrap(), external);
+}
+
+/// Killed at any step, a `--from` among identical copies, given as a tool
+/// or as a path, finishes when the same command runs again.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn a_from_among_identical_copies_killed_at_any_step_finishes_when_run_again() {
+    for from in ["claude-code", "<root>/home/.claude/skills/foo"] {
+        assert_each_kill_finishes(
+            |sandbox| {
+                init(sandbox);
+                for tool in [Tool::ClaudeCode, Tool::Codex] {
+                    skill(&sandbox.tool_dir(tool).join("foo"), "");
+                }
+                let from = from.replace("<root>", &sandbox.root().display().to_string());
+                ["adopt", "foo", "--from", &from, "--yes"]
+                    .map(String::from)
+                    .to_vec()
+            },
+            &[
+                "adopt:write:skills/foo",
+                "adopt:copied",
+                "adopt:move:codex/foo",
+                "adopt:move:claude-code/foo",
+            ],
+        );
+    }
+}
+
+/// Killed after it registered the folder `--from` picked (whose link is
+/// then an equivalent link), the same command finishes: the picked link is
+/// the skill now, and the other copy goes to the backup.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn a_from_that_registers_a_folder_killed_at_any_step_finishes_when_run_again() {
+    assert_each_kill_finishes(
+        |sandbox| {
+            init(sandbox);
+            let external = skill(&sandbox.home().join("external/foo"), "");
+            symlink(&external, sandbox.tool_dir(Tool::ClaudeCode).join("foo")).unwrap();
+            skill(&sandbox.tool_dir(Tool::Codex).join("foo"), "other\n");
+            ["adopt", "foo", "--from", "claude-code", "--yes"]
+                .map(String::from)
+                .to_vec()
+        },
+        &["adopt:write:skiman.toml", "adopt:move:codex/foo"],
+    );
+}

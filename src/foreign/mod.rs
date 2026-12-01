@@ -411,6 +411,33 @@ impl Plan {
         }
     }
 
+    /// Leaves each skill whose kept copy has to move before a copy `--from`
+    /// did not pick (the kept one lies in, or leads into, that copy): a run
+    /// stopped between the two could not tell which copy was picked, so
+    /// the same command could not finish it. Nothing of it is written.
+    fn keep_picks_last(&mut self) {
+        let mut early = BTreeSet::new();
+        for (i, m) in self.moves.iter().enumerate() {
+            let kept = match &m.why {
+                Why::Copied(name) | Why::Duplicate { name, .. } => name,
+                _ => continue,
+            };
+            let later = self.moves[i + 1..]
+                .iter()
+                .any(|l| matches!(&l.why, Why::NotPicked(n) if n == kept));
+            if later {
+                early.insert(kept.clone());
+            }
+        }
+        for name in early {
+            self.copies.retain(|c| c.name != name);
+            let why = format!(
+                "the copy of {name} picked with --from lies in, or leads into, another copy of it that adopt would move after it; move one of the two by hand, or pick the other"
+            );
+            self.withdraw(&name, &why);
+        }
+    }
+
     /// Takes back every move this plan made for the skill `name` (its
     /// duplicates, its copied originals, the copies `--from` did not pick)
     /// and leaves each of those entries with `why`.
@@ -435,6 +462,7 @@ impl Plan {
         })?;
         let moves = std::mem::take(&mut self.moves);
         self.moves = order.into_iter().map(|i| moves[i].clone()).collect();
+        self.keep_picks_last();
         // A read directory, or a folder this run registers, that leads
         // through a moving entry would lead nowhere once it moved.
         let through = |path: &Path, real: Option<&Path>| {

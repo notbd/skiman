@@ -1438,3 +1438,34 @@ fn a_from_that_keeps_the_canon_over_a_differing_copy_finishes_after_a_kill() {
         );
     }
 }
+
+/// A copy picked with `--from` that leads into a copy of the same name it
+/// did not pick must move first, so a run stopped between the two could
+/// not be finished by the same command: adopt leaves the skill and writes
+/// nothing for it.
+#[test]
+fn a_picked_copy_inside_a_copy_not_picked_is_left_and_nothing_is_written() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let outer = skill(&sandbox.tool_dir(Tool::Codex).join("foo"), "Outer.\n");
+    let inner = outer.join("sub");
+    write(
+        inner.join("SKILL.md"),
+        format!("{}Inner.\n", skill_md("foo")),
+    );
+    let picked = sandbox.tool_dir(Tool::ClaudeCode).join("foo");
+    symlink(&inner, &picked).unwrap();
+    let before = tree(&outer);
+
+    for from in [picked.display().to_string(), "claude-code".to_owned()] {
+        let (code, _, stderr) = adopt(&sandbox, &["foo", "--from", &from, "--yes"]);
+        assert_eq!(code, 3, "{stderr}");
+        assert!(
+            stderr.contains("move one of the two by hand, or pick the other"),
+            "{stderr}"
+        );
+        assert!(!exists(sandbox.canon().join("skills/foo")));
+        assert_eq!(tree(&outer), before);
+        assert_eq!(std::fs::read_link(&picked).unwrap(), inner);
+    }
+}

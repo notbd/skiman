@@ -238,7 +238,13 @@ fn hint_not_owned(report: &sync::Report, repo: &Canon) {
     // A link into a linked folder is never adopted or imported, and nothing
     // is while a linked folder cannot be read.
     let foreign = report.items.iter().any(|item| {
-        matches!(&item.kind, ItemKind::Foreign { into, .. } if matches!(into, sync::PointsInto::Elsewhere | sync::PointsInto::Registrable(_)))
+        matches!(
+            &item.kind,
+            ItemKind::Foreign {
+                into: sync::PointsInto::Elsewhere,
+                ..
+            }
+        )
     });
     let refused = report
         .items
@@ -252,7 +258,7 @@ fn hint_not_owned(report: &sync::Report, repo: &Canon) {
     }
     if foreign {
         err!(
-            "hint: the tool directories hold foreign skills; bring each one into the canon with `skiman adopt <name> --from <tool id>`"
+            "hint: the tool directories hold foreign skills; bring them all into the canon with `skiman adopt` (`skiman adopt --dry-run` shows how first)"
         );
     }
     if refused {

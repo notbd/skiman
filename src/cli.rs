@@ -80,16 +80,22 @@ pub enum Command {
         #[arg(long)]
         no_group: bool,
     },
-    /// Bring a foreign skill from an agent tool's tool directory into the canon
+    /// Bring the skills that arrived another way under skiman: link the folders they are kept in, copy the rest into the canon, move duplicates and dangling links to a backup
     Adopt {
-        /// Name of the entry in the tool directory, which becomes the skill's name
-        name: String,
-        /// Id of the agent tool whose tool directory holds the entry
-        #[arg(long, value_name = "tool id", value_parser = parse_tool_id)]
-        from: String,
-        /// Group to put the skill in, nested folders joined with `/`: skills/<group>/<name>
+        /// Names of the skills to adopt [default: every foreign skill and dangling link]
+        names: Vec<String>,
+        /// The copy to keep of the one skill named: an agent tool's id, or the path of a copy (the canon's folder keeps the canon's)
+        #[arg(long, value_name = "tool id|path")]
+        from: Option<String>,
+        /// Group to put the named own skills in, nested folders joined with `/`: skills/<group>/<name>
         #[arg(long, value_name = "group")]
         group: Option<String>,
+        /// Copy the named skills into the canon as own skills, even one kept in a folder elsewhere or one whose upstream is known
+        #[arg(long)]
+        copy: bool,
+        /// Show what adopt would do, and change nothing
+        #[arg(long)]
+        dry_run: bool,
         /// Adopt without asking for confirmation
         #[arg(long)]
         yes: bool,
@@ -231,18 +237,6 @@ pub enum ProjectCommand {
     },
 }
 
-/// The id of a known agent tool.
-fn parse_tool_id(value: &str) -> Result<String, String> {
-    if TOOLS.iter().any(|tool| tool.id == value) {
-        return Ok(value.to_owned());
-    }
-    let ids: Vec<&str> = TOOLS.iter().map(|tool| tool.id).collect();
-    Err(format!(
-        "`{value}` is not an agent tool id (known: {})",
-        ids.join(", ")
-    ))
-}
-
 /// `none`, or a comma-separated list of tool ids that have a session-start hook.
 fn parse_session_hooks(value: &str) -> Result<String, String> {
     if value == "none" {
@@ -314,11 +308,20 @@ where
             commands::mv::run(&old, new.as_deref(), to)
         }
         Command::Adopt {
-            name,
+            names,
             from,
-            yes,
             group,
-        } => commands::adopt::run(&name, &from, yes, group.as_deref()),
+            copy,
+            dry_run,
+            yes,
+        } => commands::adopt::run(commands::adopt::Args {
+            names,
+            from,
+            group,
+            copy,
+            dry_run,
+            yes,
+        }),
         Command::Import { folder, yes, guide } => {
             if guide {
                 commands::import::guide()

@@ -93,9 +93,6 @@ pub enum ItemKind {
 pub enum PointsInto {
     /// Anywhere else: `skiman adopt` brings it in.
     Elsewhere,
-    /// A link into a folder outside the canon that could be registered:
-    /// `skiman linked add <folder>` is a way in too.
-    Registrable(PathBuf),
     /// Into a registered linked folder (`id`): adopting it would copy
     /// linked content into the canon, so no adopt hint. `distributed` when
     /// the folder was read, so skiman distributes its skills; not when it
@@ -106,16 +103,13 @@ pub enum PointsInto {
     Unknown(String),
 }
 
-/// The [`ItemKind::Foreign`] of the entry `name` (metadata `meta`) at
-/// `path` in `tool`'s directory: a link into a linked folder gets no adopt
-/// hint, nor does any entry while a linked folder cannot be read, and a
-/// link into a folder that could be registered gets that hint.
+/// The [`ItemKind::Foreign`] of the entry `name` at `path` in `tool`'s
+/// directory: a link into a linked folder gets no adopt hint, nor does any
+/// entry while a linked folder cannot be read.
 pub fn foreign(
     name: &std::ffi::OsStr,
     tool: &'static str,
     path: &Path,
-    meta: &std::fs::Metadata,
-    repo: &Canon,
     linked: &Linked,
 ) -> ItemKind {
     let real = path.canonicalize().ok();
@@ -125,14 +119,6 @@ pub fn foreign(
             distributed: matches!(folder.state, State::Read(_)),
         },
         _ if let Some(folder) = linked.unreadable() => PointsInto::Unknown(folder.id.clone()),
-        Some(real)
-            if meta.is_symlink()
-                && !real.starts_with(repo.root())
-                && let Some(parent) = real.parent()
-                && linked.admits(parent) =>
-        {
-            PointsInto::Registrable(parent.to_owned())
-        }
         _ => PointsInto::Elsewhere,
     };
     ItemKind::Foreign {
@@ -145,14 +131,21 @@ pub fn foreign(
 /// The [`ItemKind::Occupied`] of `path`, which holds the name of the skill
 /// `name` whose link would point at `target`.
 pub fn occupied(name: &str, path: &Path, target: &Path) -> ItemKind {
-    let same = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
-        && path
-            .canonicalize()
-            .is_ok_and(|real| target.canonicalize().is_ok_and(|t| t == real));
     ItemKind::Occupied {
         name: name.to_owned(),
-        same,
+        same: is_equivalent(path, target),
     }
+}
+
+/// Whether `path` is an equivalent link: a link, not skiman's, that
+/// resolves to the same folder as `target`, where the link skiman would
+/// make there points. Sync leaves one alone without a report while the
+/// skill is distributed under that name; it never becomes skiman's.
+pub fn is_equivalent(path: &Path, target: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+        && path
+            .canonicalize()
+            .is_ok_and(|real| target.canonicalize().is_ok_and(|t| t == real))
 }
 
 impl Item {
@@ -186,18 +179,10 @@ impl Item {
         match &self.kind {
             ItemKind::Foreign {
                 name,
-                tool,
                 into: PointsInto::Elsewhere,
+                ..
             } => format!(
-                "foreign skill {path} is not managed by skiman; bring it in with `skiman adopt {name} --from {tool}`"
-            ),
-            ItemKind::Foreign {
-                name,
-                tool,
-                into: PointsInto::Registrable(folder),
-            } => format!(
-                "foreign skill {path} is not managed by skiman; bring it in with `skiman adopt {name} --from {tool}`, or register the folder it is in with `skiman linked add {}`",
-                crate::project::shell_quote(&folder.display().to_string())
+                "foreign skill {path} is not managed by skiman; bring it in with `skiman adopt {name}` (`--dry-run` shows how first)"
             ),
             ItemKind::Foreign {
                 into: PointsInto::Unknown(id),
@@ -492,7 +477,7 @@ pub fn reconcile(
                 kept: &kept,
                 output,
             };
-            reconcile_tool_dir(&tool_dir, repo, linked, &names, &ownership, &mut report);
+            reconcile_tool_dir(&tool_dir, linked, &names, &ownership, &mut report);
             reconciled.push(real);
         }
     }
@@ -512,9 +497,66 @@ pub fn reconcile(
         }
         reconciled.push(real.clone());
     }
+    report_extra_dirs(
+        home,
+        manifest,
+        &wanted,
+        &reconciled,
+        (linked, &ownership),
+        &mut report,
+    );
     let context = (repo, linked, &ownership);
     reconcile_instruction_locations(&targets, context, output, &mut report);
     report
+}
+
+/// Reports the foreign skills in the extra skill directories of the
+/// installed tools, each real directory once and none sync reconciled as a
+/// tool directory (`reconciled`). Writes nothing there: an equivalent link
+/// ([`is_equivalent`]) is left without a word, and a directory that is
+/// missing or cannot be read is passed over (`skiman adopt` names it).
+fn report_extra_dirs(
+    home: &Path,
+    manifest: &Manifest,
+    wanted: &[Wanted],
+    reconciled: &[PathBuf],
+    (linked, ownership): (&Linked, &Ownership),
+    report: &mut Report,
+) {
+    let by_name: BTreeMap<&str, PathBuf> = wanted
+        .iter()
+        .map(|w| (w.name.as_str(), linked.source(&w.target)))
+        .collect();
+    let mut seen = reconciled.to_vec();
+    for tool in installed_tools(home, manifest) {
+        for dir in tool.extra_skill_dirs(home) {
+            let Ok(real) = dir.canonicalize() else {
+                continue;
+            };
+            if seen.contains(&real) {
+                continue;
+            }
+            let Ok(entries) = read_entries_quietly(&real) else {
+                continue;
+            };
+            for (name, meta) in entries {
+                let at = real.join(&name);
+                if ownership.classify(&real, &name, &meta) != Entry::Foreign {
+                    continue;
+                }
+                let target = name.to_str().and_then(|n| by_name.get(n));
+                if target.is_some_and(|target| is_equivalent(&at, target)) {
+                    continue;
+                }
+                report.items.push(Item {
+                    scope: real.display().to_string(),
+                    kind: foreign(&name, tool.id, &at, linked),
+                    path: dir.join(&name),
+                });
+            }
+            seen.push(real);
+        }
+    }
 }
 
 /// Writes `skiman-manual` when it is missing or out of date, once
@@ -920,6 +962,34 @@ pub fn kept_names(
     kept
 }
 
+/// What sync distributes now, by name: the folder the link it wants in
+/// every installed tool directory reads ([`wanted_entries`], with every
+/// registered linked folder taken as linked into the canon; a linked
+/// skill's folder where it is, [`Linked::source`]). Commands that
+/// tell an equivalent link from a foreign one read it; a canon that cannot
+/// be read distributes nothing.
+pub fn distributed(
+    paths: &Paths,
+    repo: &Canon,
+    manifest: &Manifest,
+    linked: &Linked,
+) -> BTreeMap<String, PathBuf> {
+    let kept = kept_names(paths, repo, manifest, linked);
+    let wanted = wanted_entries(
+        repo,
+        manifest,
+        linked,
+        &kept,
+        &|_| true,
+        &mut Report::default(),
+    );
+    wanted
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| (w.name, linked.source(&w.target)))
+        .collect()
+}
+
 /// One entry sync wants in every installed tool directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
@@ -1011,21 +1081,24 @@ fn read_entries(
     shown: &Path,
     report: &mut Report,
 ) -> Vec<(OsString, std::fs::Metadata)> {
-    let read = || -> std::io::Result<Vec<(OsString, std::fs::Metadata)>> {
-        let mut entries = Vec::new();
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            entries.push((entry.file_name(), std::fs::symlink_metadata(entry.path())?));
-        }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(entries)
-    };
-    read().unwrap_or_else(|e| {
+    read_entries_quietly(dir).unwrap_or_else(|e| {
         report
             .errors
             .push(format!("cannot read {}: {e}", shown.display()));
         Vec::new()
     })
+}
+
+/// The entries of `dir` with their own metadata (links not followed),
+/// sorted by name.
+pub fn read_entries_quietly(dir: &Path) -> std::io::Result<Vec<(OsString, std::fs::Metadata)>> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        entries.push((entry.file_name(), std::fs::symlink_metadata(entry.path())?));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
 }
 
 /// A tool directory of `tool`: `dir` as spelled, which messages show, and
@@ -1053,7 +1126,6 @@ struct Names<'a> {
 /// exactly as they are and keep their name.
 fn reconcile_tool_dir(
     tool_dir: &ToolDir,
-    repo: &Canon,
     linked: &Linked,
     names: &Names,
     ownership: &Ownership,
@@ -1114,11 +1186,20 @@ fn reconcile_tool_dir(
             }
             (Entry::Foreign, None) => report.items.push(Item {
                 scope: scope.clone(),
-                kind: foreign(&name, tool.id, &at, &meta, repo, linked),
+                kind: foreign(&name, tool.id, &at, linked),
                 path,
             }),
-            (entry, Some((name, _))) => {
+            (entry, Some((name, target))) => {
                 handled.insert(*name);
+                // A link someone else made to the very folder sync would
+                // link: the tool reads the same skill, so it is left as it
+                // is, without a word (ADR 0014).
+                if is_equivalent(&at, &linked.source(target)) {
+                    if output == Output::Plan {
+                        report.left.push((path, entry));
+                    }
+                    continue;
+                }
                 if output == Output::Plan && matches!(entry, Entry::Moved(_)) {
                     report.left.push((path.clone(), entry));
                 }

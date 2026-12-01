@@ -198,6 +198,25 @@ impl Linked {
         }
     }
 
+    /// The folder a link to `target` in the canon's `linked/` reads: for
+    /// `<canon>/linked/<id>` the registered path, for
+    /// `<canon>/linked/<id>/<name>` its child `name`; `target` itself for
+    /// anything else. An equivalent link is compared with it, so the link
+    /// sync makes in `linked/` need not be there yet.
+    pub fn source(&self, target: &Path) -> PathBuf {
+        let found = self.folders.iter().find_map(|folder| {
+            let link = self.dir.join(&folder.id);
+            let path = folder.path.as_ref()?;
+            if target == link {
+                Some(path.clone())
+            } else {
+                let name = target.strip_prefix(&link).ok()?;
+                (name.components().count() == 1).then(|| path.join(name))
+            }
+        });
+        found.unwrap_or_else(|| target.to_path_buf())
+    }
+
     /// `<canon>/linked`.
     pub fn dir(&self) -> &Path {
         &self.dir

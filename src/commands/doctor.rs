@@ -313,7 +313,7 @@ fn report_distribution(home: &Path, (linked, report): (&Linked, &sync::Report), 
                 managed.insert(path.clone());
             }
             Entry::NotASkill if path.is_symlink() && !path.exists() => out!(
-                "dangling link {} -> {}: skiman does not own it and leaves it alone; delete it if nothing needs it",
+                "dangling link {} -> {}: skiman does not own it; `skiman adopt --dry-run` shows whether adopt moves it to a backup",
                 path.display(),
                 std::fs::read_link(path).unwrap_or_default().display()
             ),

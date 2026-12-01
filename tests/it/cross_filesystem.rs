@@ -427,7 +427,7 @@ fn an_import_killed_at_each_step_of_a_move_to_another_filesystem_finishes_when_r
                     .output()
                     .unwrap();
                 let stderr = String::from_utf8_lossy(&adopt.stderr);
-                assert_eq!(adopt.status.code(), Some(1), "{case}: {stderr}");
+                assert_eq!(adopt.status.code(), Some(3), "{case}: {stderr}");
                 let then = format!(
                     "; delete it; then, to adopt the skill, move that copy to {} and run the command again",
                     original.display()

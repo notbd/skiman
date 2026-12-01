@@ -117,44 +117,59 @@ fn run_add(path: &Path, id: Option<String>) -> Result<Exit, Failure> {
             }
         }
     }
-    let gitignore = repo.root().join(".gitignore");
-    match gitignore::ignore(repo.root(), gitignore::LINE)? {
-        gitignore::Outcome::Link => {
-            return Err(Failure::refused(format!(
-                "{} is a link, so skiman cannot add `/linked/` to it; replace the link with a file holding the same lines, then run this again",
-                gitignore.display()
-            )));
-        }
-        gitignore::Outcome::Added => out!("added /linked/ to {}", gitignore.display()),
-        gitignore::Outcome::Present => {}
-    }
+    ignore_linked(&repo)?;
     if let Some(recorded) = &recorded {
         out!("linked folder {id} is already registered: {recorded}");
     } else {
-        let tree = WorkingTree::new(repo.root());
-        let overlay = Overlay::new(
-            &tree,
-            vec![(rules::MANIFEST.to_owned(), text.clone().into_bytes())],
-        );
-        rules::validate_write(
-            &overlay,
-            &Scope {
-                manifest: true,
-                ..Scope::default()
-            },
-        )?;
-        crate::test_hook::at("linked", "write:skiman.toml");
-        write_atomic(&file, text.as_bytes())
-            .map_err(|e| Failure::operational(format!("cannot write {}: {e}", file.display())))?;
+        write_manifest(&repo, &text, "linked")?;
         out!("registered linked folder {id}: {written}");
     }
     describe(folder);
     Ok(sync::run(&paths, &repo, &lock, Output::Normal))
 }
 
+/// Adds `/linked/` to the canon's `.gitignore` when it lacks it, before
+/// any registration is written, so linked content never enters the
+/// canon's history, even after a run that stopped between the two.
+pub fn ignore_linked(repo: &Canon) -> Result<(), Failure> {
+    let gitignore = repo.root().join(".gitignore");
+    match gitignore::ignore(repo.root(), gitignore::LINE)? {
+        gitignore::Outcome::Link => Err(Failure::refused(format!(
+            "{} is a link, so skiman cannot add `/linked/` to it; replace the link with a file holding the same lines, then run this again",
+            gitignore.display()
+        ))),
+        gitignore::Outcome::Added => {
+            out!("added /linked/ to {}", gitignore.display());
+            Ok(())
+        }
+        gitignore::Outcome::Present => Ok(()),
+    }
+}
+
+/// Writes `text` as the canon's `skiman.toml` once it passes the rules;
+/// `command` names the test hook point (`<command>:write:skiman.toml`).
+pub fn write_manifest(repo: &Canon, text: &str, command: &str) -> Result<(), Failure> {
+    let file = repo.manifest_file();
+    let tree = WorkingTree::new(repo.root());
+    let overlay = Overlay::new(
+        &tree,
+        vec![(rules::MANIFEST.to_owned(), text.as_bytes().to_vec())],
+    );
+    rules::validate_write(
+        &overlay,
+        &Scope {
+            manifest: true,
+            ..Scope::default()
+        },
+    )?;
+    crate::test_hook::at(command, "write:skiman.toml");
+    write_atomic(&file, text.as_bytes())
+        .map_err(|e| Failure::operational(format!("cannot write {}: {e}", file.display())))
+}
+
 /// The id `linked add` proposes: the folder's name made into a valid name,
 /// as for a project root, or its parent's name for a folder called `skills`.
-fn default_id(path: &Path) -> String {
+pub fn default_id(path: &Path) -> String {
     match path.parent() {
         Some(parent) if path.file_name().is_some_and(|n| n == "skills") => root::default_id(parent),
         _ => root::default_id(path),

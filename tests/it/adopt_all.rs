@@ -1237,3 +1237,86 @@ fn a_from_that_registers_a_folder_killed_at_any_step_finishes_when_run_again() {
         &["adopt:write:skiman.toml", "adopt:move:codex/foo"],
     );
 }
+
+/// Killed at any step, up to the sync after the last move, a `--from`
+/// whose picked copy moves before the rest (a link to the other copy, or
+/// a copy of the canon's skill) finishes when the same command runs
+/// again: the copies left are duplicates of what the canon holds.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn a_from_whose_picked_copy_moved_first_finishes_when_run_again() {
+    let link_to_the_other = |sandbox: &Sandbox| {
+        skill(&sandbox.tool_dir(Tool::Codex).join("foo"), "");
+        symlink(
+            sandbox.tool_dir(Tool::Codex).join("foo"),
+            sandbox.tool_dir(Tool::ClaudeCode).join("foo"),
+        )
+        .unwrap();
+    };
+    let copies_of_the_canon = |sandbox: &Sandbox| {
+        sandbox
+            .skiman()
+            .args(["new", "foo", "-d", "Own foo"])
+            .assert()
+            .code(0);
+        let canon = read(sandbox.canon().join("skills/foo/SKILL.md"));
+        for tool in [Tool::ClaudeCode, Tool::Codex] {
+            let entry = sandbox.tool_dir(tool).join("foo");
+            std::fs::remove_file(&entry).unwrap();
+            write(entry.join("SKILL.md"), &canon);
+        }
+    };
+    let cases: [&dyn Fn(&Sandbox); 2] = [&link_to_the_other, &copies_of_the_canon];
+    for arrange in cases {
+        assert_each_kill_finishes(
+            |sandbox| {
+                init(sandbox);
+                arrange(sandbox);
+                let from = sandbox.tool_dir(Tool::ClaudeCode).join("foo");
+                [
+                    "adopt",
+                    "foo",
+                    "--from",
+                    &from.display().to_string(),
+                    "--yes",
+                ]
+                .map(String::from)
+                .to_vec()
+            },
+            &[
+                "adopt:move:codex/foo",
+                "adopt:move:claude-code/foo",
+                "adopt:moved",
+            ],
+        );
+    }
+}
+
+/// A `--from` whose picked copy is gone never moves a copy that differs
+/// from the canon's skill: that would be a choice nobody made.
+#[test]
+fn a_from_whose_copy_is_gone_moves_no_copy_that_differs() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    sandbox
+        .skiman()
+        .args(["new", "foo", "-d", "Own foo"])
+        .assert()
+        .code(0);
+    let codex = sandbox.tool_dir(Tool::Codex).join("foo");
+    std::fs::remove_file(&codex).unwrap();
+    skill(&codex, "Differs.\n");
+    let gone = sandbox.home().join(".claude/skills/gone-copy/foo");
+
+    let (code, _, stderr) = adopt(
+        &sandbox,
+        &["foo", "--from", &gone.display().to_string(), "--yes"],
+    );
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("is no copy of skill foo"), "{stderr}");
+    assert!(codex.join("SKILL.md").is_file());
+}

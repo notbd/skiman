@@ -352,8 +352,10 @@ impl Plan {
                 cx.entry(dir, (&name, &meta, named), &mut plan, &mut gathered);
             }
         }
+        // A named skill the canon or a linked folder has, with no entry left
+        // (an adopt stopped after its last move), has nothing more to do.
         for name in request.names.iter().filter(|_| all_read) {
-            if !found.contains(name) {
+            if !found.contains(name) && !cx.holds(name) {
                 return Err(Failure::refused(format!(
                     "no tool directory or extra skill directory has an entry `{name}`; nothing was changed"
                 )));
@@ -1361,6 +1363,15 @@ impl Context<'_> {
     }
 }
 
+/// Whether a `--from` whose copy is gone was settled already: the skill
+/// is in the canon or a linked folder, and every copy left holds what it
+/// holds. An adopt stopped part-way moved the picked copy; the rest are
+/// duplicates. A copy that differs is never moved on the strength of a
+/// pick that is gone.
+fn settled_by(seen: &[Seen], existing: Option<&Existing>) -> bool {
+    existing.is_some_and(|existing| seen.iter().all(|s| existing.held_by(s)))
+}
+
 /// The copy `--from` picked of a skill.
 enum Picked {
     /// The skill the canon or a linked folder has.
@@ -1411,6 +1422,9 @@ fn pick(
                 return Ok(Picked::Existing);
             }
             let Some(&first) = held.first() else {
+                if settled_by(seen, existing) {
+                    return Ok(Picked::Existing);
+                }
                 return Err(refused(format!(
                     "the directories of `{id}` hold no foreign copy of skill {name}"
                 )));
@@ -1445,6 +1459,9 @@ fn pick(
                 s.path == *given || s.real == *given || spelled.as_ref() == Some(&s.real)
             });
             let Some(found) = found else {
+                if settled_by(seen, existing) {
+                    return Ok(Picked::Existing);
+                }
                 let mut copies: Vec<String> =
                     seen.iter().map(|s| s.path.display().to_string()).collect();
                 if let Some(existing) = existing {

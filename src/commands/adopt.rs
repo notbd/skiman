@@ -123,6 +123,7 @@ fn adopt(args: Args) -> Result<Exit, Failure> {
         })?;
         out!("moved {} to {}", entry.path.display(), moved.display());
     }
+    test_hook::at("adopt", "moved");
     // What adopt left it reports itself, with why; sync says no more of it.
     let said: Vec<PathBuf> = left.iter().map(|item| item.path.clone()).collect();
     let (synced, _) = sync::run_with(&paths, &repo, &lock, Output::Normal, None, &said);
@@ -149,7 +150,10 @@ fn parse_from(paths: &Paths, from: &str) -> Result<Keep, Failure> {
     let cwd = std::env::current_dir()
         .map_err(|e| Failure::operational(format!("cannot read the current directory: {e}")))?;
     let path = root::given(paths.home(), &cwd, Path::new(from));
-    if std::fs::symlink_metadata(&path).is_err() {
+    // A path an adopt stopped part-way may have moved already is still a
+    // path; a bare word that is no tool id and names nothing is a typo.
+    let path_like = from.contains('/') || from.starts_with('.') || from.starts_with('~');
+    if !path_like && std::fs::symlink_metadata(&path).is_err() {
         let ids: Vec<&str> = TOOLS.iter().map(|tool| tool.id).collect();
         return Err(Failure::usage(format!(
             "--from `{from}` is neither an agent tool id (known: {}) nor an existing path",

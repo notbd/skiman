@@ -51,7 +51,7 @@ fn doctor_reports_each_linked_folder_and_its_problems() {
     assert_line(
         &stdout,
         &format!(
-            "linked folder `gone` ({}) is not on this machine, so its skills are not distributed",
+            "linked folder `gone` ({}) is not on this machine, so its skills are not distributed; if it is gone for good, run `skiman linked remove gone`",
             home.join("work/gone").display()
         ),
     );

@@ -192,6 +192,19 @@ fn adopt_leaves_every_name_conflict_and_changes_nothing() {
         );
         assert_eq!(world(&sandbox), before, "{name} changed something");
     }
+    // A folder in place of skiman's own link to its manual: a reserved name.
+    let manual = sandbox.tool_dir(Tool::ClaudeCode).join("skiman-manual");
+    std::fs::remove_file(&manual).unwrap();
+    write(manual.join("SKILL.md"), skill_md("skiman-manual"));
+    let assert = sandbox
+        .skiman()
+        .args(["adopt", "skiman-manual", "--yes"])
+        .assert()
+        .code(3);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(stderr.contains("is a reserved skill name"), "{stderr}");
+    std::fs::remove_dir_all(&manual).unwrap();
+    sandbox.skiman().arg("sync").assert().code(0);
     // claude.ai sync keeps `synced`.
     sandbox
         .skiman()

@@ -1524,3 +1524,45 @@ fn a_from_path_that_is_no_copy_is_refused_when_nothing_is_left() {
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("is no copy of skill foo"), "{stderr}");
 }
+
+/// `--from` an entry adopt leaves anyway keeps that entry's own reason.
+#[test]
+fn from_an_entry_adopt_leaves_keeps_its_reason() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let entry = sandbox.tool_dir(Tool::ClaudeCode).join("Foo_Bar");
+    write(entry.join("SKILL.md"), skill_md("foo-bar"));
+
+    let (code, _, stderr) = adopt(
+        &sandbox,
+        &["Foo_Bar", "--from", &entry.display().to_string(), "--yes"],
+    );
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("is not a valid skill name"), "{stderr}");
+}
+
+/// A `.gitignore` that cannot take `/linked/` refuses the run before
+/// anything is written: exit 1 means nothing changed.
+#[test]
+fn a_gitignore_that_is_a_link_refuses_the_run_before_any_write() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let gitignore = sandbox.canon().join(".gitignore");
+    let real = sandbox.root().join("gitignore-real");
+    std::fs::rename(&gitignore, &real).unwrap();
+    symlink(&real, &gitignore).unwrap();
+    skill(&sandbox.tool_dir(Tool::ClaudeCode).join("plain"), "");
+    let kept = skill(&sandbox.home().join("apps/kept"), "");
+    symlink(&kept, sandbox.tool_dir(Tool::ClaudeCode).join("kept")).unwrap();
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("is a link, so skiman cannot add `/linked/`"),
+        "{stderr}"
+    );
+    assert!(!exists(sandbox.canon().join("skills/plain")));
+    assert!(!manifest(&sandbox).contains("[linked"));
+}

@@ -173,6 +173,11 @@ fn write_canon(
     plan: &Plan,
     backups: &mut Backups,
 ) -> Result<(), Failure> {
+    // Checked before anything is written: a `.gitignore` that cannot take
+    // `/linked/` refuses the run with nothing changed.
+    if !plan.registrations.is_empty() {
+        ignore_linked(repo)?;
+    }
     if !plan.copies.is_empty() {
         let change = Change {
             pieces: plan
@@ -189,7 +194,6 @@ fn write_canon(
     if plan.registrations.is_empty() {
         return Ok(());
     }
-    ignore_linked(repo)?;
     let file = repo.manifest_file();
     let mut text = crate::fsutil::read_text(&file)?.unwrap_or_default();
     for registration in &plan.registrations {

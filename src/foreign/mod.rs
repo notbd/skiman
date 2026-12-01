@@ -365,26 +365,16 @@ impl Plan {
         }
         // A `--from` path that is there but names no copy is refused, even
         // when no foreign copy is left to pick from.
-        if let (Some(Keep::Path(given)), [name]) = (&request.from, request.names.as_slice())
+        // `pick` decides what `--from` may name; an entry step 1 left keeps
+        // its own reason.
+        if let (Some(from @ Keep::Path(given)), [name]) = (&request.from, request.names.as_slice())
             && !gathered.seen.contains_key(name)
             && std::fs::symlink_metadata(given).is_ok()
+            && !plan.left.iter().any(|left| left.path == *given)
         {
-            let real = given.canonicalize().ok();
-            let own = cx
-                .existing(name)
-                .ok()
-                .flatten()
-                .is_some_and(|existing| existing.dir.canonicalize().ok() == real);
-            let settled = gathered
-                .equivalent
-                .get(name)
-                .is_some_and(|links| links.iter().any(|link| link == given));
-            if !own && !settled {
-                return Err(Failure::refused(format!(
-                    "{} is no copy of skill {name}; nothing was changed",
-                    given.display()
-                )));
-            }
+            let existing = cx.existing(name).ok().flatten();
+            let settled = gathered.equivalent.get(name).cloned().unwrap_or_default();
+            pick(name, (&[], &settled), existing.as_ref(), from, paths)?;
         }
         for (name, seen) in gathered.seen {
             let settled = gathered.equivalent.remove(&name).unwrap_or_default();

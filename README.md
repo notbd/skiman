@@ -209,7 +209,7 @@ not `~/.gemini/skills`, which Gemini CLI reads too). For each name:
   under its name is an equivalent link, which sync leaves without a word,
   so an app that makes its link again on its next update changes nothing.
 - A copy of a skill the canon or a linked folder already has goes to a
-  backup, and skiman's link takes its place.
+  backup; in a tool directory, skiman's link takes its place.
 - A git clone, or a skill `npx skills` recorded, is left with the
   `skiman add` command that tracks its upstream; `--copy` adopts it as an
   own skill instead.
@@ -219,9 +219,12 @@ not `~/.gemini/skills`, which Gemini CLI reads too). For each name:
 
 What adopt cannot decide is left as it is and reported with the way on
 (exit 3): copies of one name that differ, or a copy that differs from the
-canon's skill. `skiman adopt <name> --from <path>` keeps that copy and
-moves the others to a backup; give the canon's folder to keep the canon's.
-Adopt never writes over a skill the canon or a linked folder has. Why:
+skill the canon or a linked folder has (an app that rewrites its skill's
+folder on every update is reported so each time, since sync reads no
+content). `skiman adopt <name> --from <path>` keeps that copy and moves the
+others to a backup; give the skill's own folder to keep it. A copy picked
+over an own skill replaces its folder, and the old content goes to the
+backup; adopt never writes over a third-party or linked skill. Why:
 [docs/adr/0014-adopt-settles-every-skill-that-arrived-another-way.md](docs/adr/0014-adopt-settles-every-skill-that-arrived-another-way.md).
 
 ### Project instruction files and project skills

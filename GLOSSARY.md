@@ -85,7 +85,7 @@ A user-level directory an agent tool reads skills from, such as `~/.claude/skill
 _Avoid_: target, skill path, install dir
 
 **Extra skill directory** (额外 skill 目录):
-A user-level directory an agent tool also reads skills from, besides its tool directory, that no tool skiman does not fill reads, such as `~/.codex/skills`. skiman links nothing there; `skiman adopt` brings in the foreign skills in it and moves them out.
+A user-level directory an agent tool also reads skills from, besides its tool directory, that no tool skiman does not fill reads, such as `~/.codex/skills`. skiman links nothing there; `skiman adopt` brings in the foreign skills in it and moves them out as from a tool directory (equivalent links stay).
 _Avoid_: legacy dir, secondary tool directory
 
 **Instruction location** (instruction 位置):

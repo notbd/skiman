@@ -310,7 +310,7 @@ fn links_that_name_different_folders_are_left_with_the_ways_on() {
 
     assert_eq!(code, 3, "{stderr}");
     assert!(
-        stderr.contains("its links name different folders")
+        stderr.contains("its links lead to different folders")
             && stderr.contains("skiman linked add <path> --id tool")
             && stderr.contains("skiman adopt tool --copy"),
         "{stderr}"
@@ -393,10 +393,12 @@ fn copies_that_differ_are_left_until_from_picks_one() {
     );
 }
 
-/// An app writes its skill over skiman's link with other content: adopt
-/// never writes over the canon, and `--from` the canon's folder keeps it.
+/// An app writes its skill over skiman's link with other content (an
+/// update): adopt leaves it with both ways on. `--from` the canon's folder
+/// keeps the canon's; `--from` the app's copy makes it the own skill, and
+/// the canon's old content goes to the backup.
 #[test]
-fn a_copy_that_differs_from_a_canon_skill_is_left_and_from_the_canon_keeps_the_canon() {
+fn a_copy_that_differs_from_an_own_skill_is_left_until_from_picks_one() {
     let sandbox = Sandbox::new();
     init(&sandbox);
     sandbox
@@ -405,34 +407,94 @@ fn a_copy_that_differs_from_a_canon_skill_is_left_and_from_the_canon_keeps_the_c
         .assert()
         .code(0);
     let entry = sandbox.tool_dir(Tool::ClaudeCode).join("aside");
-    std::fs::remove_file(&entry).unwrap();
-    skill(&entry, "Rewritten by the app.\n");
     let canon_skill = sandbox.canon().join("skills/aside");
     let before = tree(&canon_skill);
+    let app_writes = || {
+        std::fs::remove_file(&entry).unwrap();
+        skill(&entry, "Rewritten by the app.\n");
+    };
+    app_writes();
 
     let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
     assert_eq!(code, 3, "{stderr}");
-    let way = format!("skiman adopt aside --from {}", canon_skill.display());
-    assert!(
-        stderr.contains("it differs from the canon's skill aside") && stderr.contains(&way),
-        "{stderr}"
-    );
+    for way in [
+        format!("skiman adopt aside --from {}", canon_skill.display()),
+        format!("skiman adopt aside --from {}", entry.display()),
+    ] {
+        assert!(stderr.contains(&way), "{way}\n{stderr}");
+    }
     assert_eq!(tree(&canon_skill), before);
-
-    // Picking the app's copy over the canon is refused: copy it in by hand.
-    let (code, _, stderr) = adopt(&sandbox, &["aside", "--from", "claude-code", "--yes"]);
-    assert_eq!(code, 1, "{stderr}");
-    assert!(stderr.contains("adopt never writes over it"), "{stderr}");
 
     let from = canon_skill.display().to_string();
     let (code, stdout, stderr) = adopt(&sandbox, &["aside", "--from", &from, "--yes"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert_eq!(tree(&canon_skill), before);
-    assert!(
-        read(only_backup(&sandbox).join("claude-code/aside/SKILL.md"))
-            .ends_with("Rewritten by the app.\n")
-    );
     assert_eq!(std::fs::read_link(&entry).unwrap(), canon_skill);
+
+    app_writes();
+    let (code, stdout, stderr) = adopt(&sandbox, &["aside", "--from", "claude-code", "--yes"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(read(canon_skill.join("SKILL.md")).ends_with("Rewritten by the app.\n"));
+    assert_eq!(std::fs::read_link(&entry).unwrap(), canon_skill);
+    let backups = crate::support::backup_dirs(&sandbox);
+    let last = backups.last().unwrap();
+    assert_eq!(
+        tree(last.join("repo/skills/aside")),
+        before,
+        "the canon's old content"
+    );
+    assert!(read(last.join("claude-code/aside/SKILL.md")).ends_with("Rewritten by the app.\n"));
+}
+
+/// adopt never writes over a third-party skill: its copy is picked by
+/// copying the changes in by hand, where they become local modifications.
+#[test]
+fn from_never_picks_a_copy_over_a_third_party_skill() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let up = sandbox.upstream("acme/pdf");
+    up.write("SKILL.md", skill_md("pdf"));
+    up.commit("v1");
+    sandbox
+        .skiman()
+        .args(["add", "acme/pdf", "--yes"])
+        .assert()
+        .code(0);
+    let entry = sandbox.tool_dir(Tool::ClaudeCode).join("pdf");
+    std::fs::remove_file(&entry).unwrap();
+    skill(&entry, "Edited.\n");
+
+    let (code, _, stderr) = adopt(&sandbox, &["pdf", "--from", "claude-code", "--yes"]);
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("is a third-party skill, and adopt never writes over it"),
+        "{stderr}"
+    );
+    assert!(entry.join("SKILL.md").is_file());
+}
+
+/// A copy picked with `--from` that cannot be adopted (it breaks a rule)
+/// moves nothing: the other copies stay, so no tool loses the skill.
+#[test]
+fn a_picked_copy_that_is_left_moves_no_other_copy() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let good = skill(&sandbox.tool_dir(Tool::Codex).join("big"), "");
+    let bad = sandbox.tool_dir(Tool::ClaudeCode).join("big");
+    write(
+        bad.join("SKILL.md"),
+        format!("---\nname: big\ndescription: {}\n---\n", "x".repeat(1100)),
+    );
+
+    let (code, _, stderr) = adopt(&sandbox, &["big", "--from", "claude-code", "--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(good.join("SKILL.md").is_file(), "{stderr}");
+    assert!(
+        stderr.contains("it stays while the copy of big picked with --from is left"),
+        "{stderr}"
+    );
 }
 
 /// A skill whose upstream is known is not turned into an own skill, which
@@ -764,4 +826,93 @@ fn a_folder_kept_elsewhere_with_a_link_inside_is_registered() {
 
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(manifest(&sandbox).contains("[linked.notes]\npath = \"~/external/notes\"\n"));
+}
+
+/// The way on rule D names ends with nothing left: a clone whose upstream
+/// keeps a `.gitignore` (which a third-party skill never installs) still
+/// counts as a copy of the skill `skiman add` installed.
+#[test]
+fn the_commands_named_for_a_git_clone_settle_it() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let up = sandbox.upstream("acme/cloned");
+    up.write("SKILL.md", skill_md("cloned"))
+        .write(".gitignore", "*.log\n")
+        .write(".gitattributes", "* text=auto\n");
+    let head = up.commit("v1");
+    let clone = sandbox.tool_dir(Tool::ClaudeCode).join("cloned");
+    sandbox.git(
+        sandbox.home(),
+        ["clone", "-q", &up.url(), &clone.display().to_string()],
+    );
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+    assert_eq!(code, 3, "{stderr}");
+    let add = format!("skiman add {} --ref {head} --name cloned", up.url());
+    assert!(stderr.contains(&add), "{stderr}");
+
+    sandbox
+        .skiman()
+        .args([
+            "add",
+            &up.url(),
+            "--ref",
+            &head,
+            "--name",
+            "cloned",
+            "--yes",
+        ])
+        .assert()
+        .code(3);
+    let (code, stdout, stderr) = adopt(&sandbox, &["cloned", "--yes"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(only_backup_with(&sandbox, "claude-code/cloned/.git"));
+    sandbox.skiman().arg("sync").assert().code(0).stderr_eq("");
+}
+
+/// Whether some backup folder holds `rel`.
+fn only_backup_with(sandbox: &Sandbox, rel: &str) -> bool {
+    crate::support::backup_dirs(sandbox)
+        .iter()
+        .any(|dir| exists(dir.join(rel)))
+}
+
+/// A link the user names that leads to something other than a skill
+/// folder is left with why, like such a folder.
+#[test]
+fn a_named_link_to_no_skill_folder_is_left() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    std::fs::create_dir_all(sandbox.home().join("plain")).unwrap();
+    symlink(
+        sandbox.home().join("plain"),
+        sandbox.tool_dir(Tool::ClaudeCode).join("plain"),
+    )
+    .unwrap();
+
+    let (code, _, stderr) = adopt(&sandbox, &["plain", "--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("it is not a skill folder"), "{stderr}");
+}
+
+/// `doctor` names a dangling link in an extra skill directory, as one in a
+/// tool directory, and what adopt does with it.
+#[test]
+fn doctor_names_a_dangling_link_in_an_extra_skill_directory() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let dir = sandbox.home().join(".codex/skills");
+    std::fs::create_dir_all(&dir).unwrap();
+    symlink(sandbox.home().join("gone"), dir.join("gone")).unwrap();
+
+    let output = sandbox.skiman().arg("doctor").output().unwrap();
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let line = format!(
+        "dangling link {} -> {}: skiman does not own it; `skiman adopt --dry-run` shows whether adopt moves it to a backup",
+        dir.join("gone").display(),
+        sandbox.home().join("gone").display()
+    );
+    assert!(stdout.contains(&line), "{stdout}");
 }

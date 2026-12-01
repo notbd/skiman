@@ -206,7 +206,7 @@ impl Item {
                 crate::project::shell_quote(&path.to_string())
             ),
             ItemKind::Occupied { name, same: false } => format!(
-                "{path} is occupied by an entry skiman does not own, so skill {name} is not linked there; move it away, then run `skiman sync`"
+                "{path} is occupied by an entry skiman does not own, so skill {name} is not linked there; when it is a copy of that skill, `skiman adopt {name}` settles it, otherwise move it away, then run `skiman sync`"
             ),
             ItemKind::InvalidSkillFolder { reason } => {
                 format!("skill folder {path} is not distributed: {reason}")
@@ -498,8 +498,7 @@ pub fn reconcile(
         reconciled.push(real.clone());
     }
     report_extra_dirs(
-        home,
-        manifest,
+        (home, manifest, output),
         &wanted,
         &reconciled,
         (linked, &ownership),
@@ -514,10 +513,11 @@ pub fn reconcile(
 /// installed tools, each real directory once and none sync reconciled as a
 /// tool directory (`reconciled`). Writes nothing there: an equivalent link
 /// ([`is_equivalent`]) is left without a word, and a directory that is
-/// missing or cannot be read is passed over (`skiman adopt` names it).
+/// missing or cannot be read is passed over (`skiman adopt` names it). For
+/// [`Output::Plan`], what is left there without a report (a dangling link,
+/// a cut-short move) goes to `report.left`, as for a tool directory.
 fn report_extra_dirs(
-    home: &Path,
-    manifest: &Manifest,
+    (home, manifest, output): (&Path, &Manifest, Output),
     wanted: &[Wanted],
     reconciled: &[PathBuf],
     (linked, ownership): (&Linked, &Ownership),
@@ -541,7 +541,12 @@ fn report_extra_dirs(
             };
             for (name, meta) in entries {
                 let at = real.join(&name);
-                if ownership.classify(&real, &name, &meta) != Entry::Foreign {
+                let entry = ownership.classify(&real, &name, &meta);
+                if entry != Entry::Foreign {
+                    if output == Output::Plan && matches!(entry, Entry::Moved(_) | Entry::NotASkill)
+                    {
+                        report.left.push((dir.join(&name), entry));
+                    }
                     continue;
                 }
                 let target = name.to_str().and_then(|n| by_name.get(n));
@@ -1149,7 +1154,7 @@ fn reconcile_tool_dir(
     let scope = real.display().to_string();
     let occupied = |name: &str, at: &Path, path: PathBuf| Item {
         scope: scope.clone(),
-        kind: occupied(name, at, by_name[name]),
+        kind: occupied(name, at, &linked.source(by_name[name])),
         path,
     };
     let mut handled = BTreeSet::new();

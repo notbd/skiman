@@ -195,7 +195,7 @@ fn doctor_reports_each_problem_in_one_place() {
             home.join(".gemini").display()
         ),
         format!(
-            "{} is occupied by an entry skiman does not own, so skill notes is not linked there; move it away, then run `skiman sync`",
+            "{} is occupied by an entry skiman does not own, so skill notes is not linked there; when it is a copy of that skill, `skiman adopt notes` settles it, otherwise move it away, then run `skiman sync`",
             claude.join("notes").display()
         ),
         format!(

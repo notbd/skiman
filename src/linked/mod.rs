@@ -305,6 +305,24 @@ impl Linked {
         ))
     }
 
+    /// The first registration that works in `before` (the registrations
+    /// as they are) and breaks a rule in `self` (the same with new ones
+    /// added), and why: a new registration may not take the place of one
+    /// that works. `linked add` and `adopt` refuse such a registration.
+    pub fn broken_since(&self, before: &Linked) -> Option<(&str, &str)> {
+        before
+            .folders
+            .iter()
+            .filter(|f| !matches!(f.state, State::Broken(_)))
+            .find_map(|was| {
+                let now = self.folders.iter().find(|f| f.id == was.id)?;
+                match &now.state {
+                    State::Broken(why) => Some((now.id.as_str(), why.as_str())),
+                    _ => None,
+                }
+            })
+    }
+
     /// Whether `path` (a realpath) could be registered as a linked folder
     /// now: it breaks no path rule and overlaps no registered folder.
     pub fn admits(&self, path: &Path) -> bool {

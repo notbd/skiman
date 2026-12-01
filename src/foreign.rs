@@ -56,7 +56,7 @@ pub struct Request {
     /// The names to adopt; empty for every foreign skill and dangling link.
     pub names: Vec<String>,
     /// The copy to keep of the one name given.
-    pub from: Option<From>,
+    pub from: Option<Keep>,
     /// Where own skills go: `skills/<group>/<name>`.
     pub group: Option<String>,
     /// Copy every named skill in as an own skill, even one kept elsewhere
@@ -66,7 +66,7 @@ pub struct Request {
 
 /// The copy `--from` picks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum From {
+pub enum Keep {
     /// The copy in this agent tool's directories.
     Tool(&'static str),
     /// The entry at this path, or the canon's skill folder (keep the canon's).
@@ -97,6 +97,9 @@ pub struct Copy {
     pub from: PathBuf,
     /// The copy: the entry's content with the `name` line set to `name`.
     pub files: Vec<SnapshotFile>,
+    /// It replaces the own skill's folder, picked with `--from`; the old
+    /// content goes to the backup.
+    pub replaces: bool,
 }
 
 /// A linked folder registered as `[linked.<id>]`.
@@ -109,6 +112,9 @@ pub struct Registration {
     pub path: PathBuf,
     /// The skills it holds that this run brings in.
     pub names: Vec<String>,
+    /// The links that lead to it, as shown: they stay, and are named when
+    /// the registration is left.
+    pub entries: Vec<PathBuf>,
 }
 
 /// An entry moved to the backup.
@@ -151,8 +157,8 @@ pub enum Why {
     Copied(String),
     /// Another copy of this skill was picked with `--from`.
     NotPicked(String),
-    /// A link whose target is missing.
-    Dangling,
+    /// A link whose target is missing: the way to it stops at this path.
+    Dangling { missing: PathBuf },
     /// What a move to a backup on another filesystem left when it was cut
     /// short; moving it again finishes the move.
     CutShort,
@@ -208,11 +214,6 @@ impl Seen {
         self.folder == other.folder
             || matches!((&self.files, &other.files), (Ok(a), Ok(b)) if a == b)
     }
-
-    /// Whether it holds exactly `files`.
-    fn holds(&self, files: &[SnapshotFile]) -> bool {
-        self.files.as_deref().is_ok_and(|own| own == files)
-    }
 }
 
 /// A skill of the canon or a linked folder that has a name.
@@ -220,8 +221,55 @@ struct Existing {
     /// Its folder, as the messages show it.
     dir: PathBuf,
     files: Vec<SnapshotFile>,
-    linked: bool,
+    /// What it is.
+    kind: Kind,
     disabled: bool,
+}
+
+/// Why a named entry that is no skill folder is left.
+const NOT_A_SKILL: &str = "it is not a skill folder (a folder, or a link to one, holding SKILL.md)";
+
+/// What kind of skill an [`Existing`] one is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kind {
+    /// An own skill at this canon path (`skills/[<group>/]<name>`).
+    Own(String),
+    ThirdParty,
+    Linked,
+}
+
+impl Existing {
+    /// Whether the entry `s` holds what this skill holds. A third-party
+    /// skill's folder lacks the upstream's `.gitignore`, `.gitattributes`
+    /// and `.gitmodules`, so a clone of its upstream is compared without them.
+    fn held_by(&self, s: &Seen) -> bool {
+        let Ok(files) = &s.files else {
+            return false;
+        };
+        match self.kind {
+            Kind::ThirdParty => {
+                let kept: Vec<&SnapshotFile> = files.iter().filter(|f| !is_git_file(f)).collect();
+                kept.len() == self.files.len() && kept.iter().zip(&self.files).all(|(a, b)| *a == b)
+            }
+            _ => *files == self.files,
+        }
+    }
+}
+
+/// Whether `file` is one of the git files an upstream snapshot leaves out.
+fn is_git_file(file: &SnapshotFile) -> bool {
+    let name = crate::tree::basename(&file.path);
+    crate::snapshot::GIT_FILES
+        .iter()
+        .any(|g| name.eq_ignore_ascii_case(g))
+}
+
+/// What became of the copy `adopt` keeps of a name.
+enum Outcome {
+    /// Planned: copied, registered or replacing.
+    Planned,
+    /// Left, with why.
+    Left,
 }
 
 /// Everything [`Plan::make`] reads once.
@@ -341,20 +389,25 @@ impl Plan {
             })
             .collect();
         for (name, folder) in clashing {
-            let at = self
-                .copies
-                .iter()
-                .position(|c| c.name == name)
-                .expect("planned");
-            let copy = self.copies.remove(at);
-            self.moves
-                .retain(|m| !matches!(&m.why, Why::Copied(n) if *n == name));
-            self.left(
-                &copy.from,
-                format!(
-                    "`{folder}` cannot be a group: this run registers a linked skill of that name; adopt {name} into another group"
-                ),
+            self.copies.retain(|c| c.name != name);
+            let why = format!(
+                "`{folder}` cannot be a group: this run registers a linked skill of that name; adopt {name} into another group"
             );
+            self.withdraw(&name, &why);
+        }
+    }
+
+    /// Takes back every move this plan made for the skill `name` (its
+    /// duplicates, its copied originals, the copies `--from` did not pick)
+    /// and leaves each of those entries with `why`.
+    fn withdraw(&mut self, name: &str, why: &str) {
+        let (gone, kept): (Vec<Move>, Vec<Move>) =
+            std::mem::take(&mut self.moves).into_iter().partition(|m| {
+                matches!(&m.why, Why::Duplicate { name: n, .. } | Why::Copied(n) | Why::NotPicked(n) if n == name)
+            });
+        self.moves = kept;
+        for m in gone {
+            self.left(&m.path, why.to_owned());
         }
     }
 
@@ -507,13 +560,9 @@ impl Context<'_> {
                 }
             }
             Entry::NotASkill if meta.is_symlink() => {
-                self.dangling((path, real, backup, id), plan);
+                self.dangling((path, real, backup, id), named, plan);
             }
-            Entry::NotASkill if named => plan.left(
-                &path,
-                "it is not a skill folder (a folder, or a link to one, holding SKILL.md)"
-                    .to_owned(),
-            ),
+            Entry::NotASkill if named => plan.left(&path, NOT_A_SKILL.to_owned()),
             Entry::NotASkill => {}
             Entry::Foreign => {
                 let equivalent = self
@@ -618,6 +667,7 @@ impl Context<'_> {
     fn dangling(
         &self,
         (path, real, backup, id): (PathBuf, PathBuf, PathBuf, (u64, u64)),
+        named: bool,
         plan: &mut Plan,
     ) {
         let resolution = resolve(&real);
@@ -628,6 +678,7 @@ impl Context<'_> {
         let under_home =
             |p: &Path| p.starts_with(home) || home.canonicalize().is_ok_and(|h| p.starts_with(h));
         match resolution.stop {
+            None if named => plan.left(&path, NOT_A_SKILL.to_owned()),
             None => {}
             Some(Stop::Missing) if under_home(&resolution.path) => {
                 match self.protected(&real, None) {
@@ -637,7 +688,9 @@ impl Context<'_> {
                         path,
                         real,
                         backup,
-                        why: Why::Dangling,
+                        why: Why::Dangling {
+                            missing: resolution.path.clone(),
+                        },
                         was: Was::Link(target),
                         dir: id,
                     }),
@@ -667,10 +720,14 @@ impl Context<'_> {
     /// [`read_copy`] reads an entry; `Err` with why when it cannot be read.
     fn existing(&self, name: &str) -> Result<Option<Existing>, String> {
         let layout = self.repo.layout().map_err(|f| f.message)?;
-        let (dir, linked) = if let Some(placed) = layout.find(name) {
-            (self.repo.root().join(placed.path()), false)
+        let (dir, kind) = if let Some(placed) = layout.find(name) {
+            let kind = match self.manifest.source(name) {
+                Some(_) => Kind::ThirdParty,
+                None => Kind::Own(placed.path()),
+            };
+            (self.repo.root().join(placed.path()), kind)
         } else if let Some((_, dir)) = self.linked.skill(name) {
-            (dir, true)
+            (dir, Kind::Linked)
         } else {
             return Ok(None);
         };
@@ -686,7 +743,7 @@ impl Context<'_> {
         Ok(Some(Existing {
             dir,
             files,
-            linked,
+            kind,
             disabled,
         }))
     }
@@ -774,30 +831,41 @@ impl Context<'_> {
             }
             return Ok(());
         }
-        for loser in losers {
-            match &loser.files {
-                Err(why) if loser.link.is_none() => plan.left(&loser.path, why.clone()),
-                _ => plan
-                    .moves
-                    .push(moved(loser, Why::NotPicked(name.to_owned()))),
-            }
-        }
-        if !request.copy && self.register(name, &keep, plan) {
-            return Ok(());
-        }
-        if !request.copy
-            && let Some(why) = self.upstream(name, &keep)
-        {
+        let outcome = if request.copy {
+            self.copy(name, keep, request.group.as_deref(), plan)
+        } else if let Some(outcome) = self.register(name, &keep, plan) {
+            outcome
+        } else if let Some(why) = self.upstream(name, &keep) {
             for s in &keep {
                 plan.left(&s.path, why.clone());
             }
-            return Ok(());
+            Outcome::Left
+        } else {
+            self.copy(name, keep, request.group.as_deref(), plan)
+        };
+        // The other copies go only once the one kept is in.
+        for loser in losers {
+            match (&outcome, &loser.files) {
+                (Outcome::Planned, Ok(_)) => plan
+                    .moves
+                    .push(moved(&loser, Why::NotPicked(name.to_owned()))),
+                (Outcome::Planned, Err(_)) if loser.link.is_some() => plan
+                    .moves
+                    .push(moved(&loser, Why::NotPicked(name.to_owned()))),
+                (Outcome::Planned, Err(why)) => plan.left(&loser.path, why.clone()),
+                (Outcome::Left, _) => plan.left(
+                    &loser.path,
+                    format!("it stays while the copy of {name} picked with --from is left"),
+                ),
+            }
         }
-        self.copy(name, keep, request.group.as_deref(), plan);
         Ok(())
     }
 
-    /// Step 2 when the canon or a linked folder has the skill `name`.
+    /// Step 2 when the canon or a linked folder has the skill `name`: an
+    /// entry holding the same goes to the backup, one holding other content
+    /// is left; `--from` keeps the existing skill, or picks an entry whose
+    /// content replaces an own skill's folder.
     fn against_existing(
         &self,
         name: &str,
@@ -806,31 +874,73 @@ impl Context<'_> {
         picked: Option<Picked>,
         plan: &mut Plan,
     ) {
+        if let Some(Picked::Entry(i)) = picked {
+            let Kind::Own(skill) = &existing.kind else {
+                unreachable!("pick refuses an entry over a third-party or linked skill")
+            };
+            let Ok(files) = seen[i].files.clone() else {
+                unreachable!("pick refuses a copy it cannot read")
+            };
+            if let Err(why) = self.check_copy(name, skill, &files) {
+                for s in &seen {
+                    plan.left(&s.path, why.clone());
+                }
+                return;
+            }
+            plan.copies.push(Copy {
+                name: name.to_owned(),
+                skill: skill.clone(),
+                from: seen[i].path.clone(),
+                files,
+                replaces: true,
+            });
+            let kept = &seen[i];
+            for s in &seen {
+                match &s.files {
+                    _ if s.same(kept) => plan.moves.push(moved(s, Why::Copied(name.to_owned()))),
+                    Err(why) if s.link.is_none() => plan.left(&s.path, why.clone()),
+                    _ => plan.moves.push(moved(s, Why::NotPicked(name.to_owned()))),
+                }
+            }
+            return;
+        }
         let keep_existing = matches!(picked, Some(Picked::Existing));
         for s in seen {
-            if let Err(why) = &s.files {
-                plan.left(&s.path, why.clone());
-            } else if s.holds(&existing.files) {
+            if existing.held_by(&s) {
                 let why = Why::Duplicate {
                     name: name.to_owned(),
                     disabled: existing.disabled,
                 };
-                plan.moves.push(moved(s, why));
+                plan.moves.push(moved(&s, why));
+            } else if let Err(why) = &s.files {
+                plan.left(&s.path, why.clone());
             } else if keep_existing {
-                plan.moves.push(moved(s, Why::NotPicked(name.to_owned())));
+                plan.moves.push(moved(&s, Why::NotPicked(name.to_owned())));
             } else {
-                let what = if existing.linked {
-                    "the linked skill"
-                } else {
-                    "the canon's skill"
+                let keep_this = match existing.kind {
+                    Kind::Own(_) => format!(
+                        "to make this one the skill, run `skiman adopt {name} --from {}`",
+                        shell_path(&s.path)
+                    ),
+                    Kind::ThirdParty => format!(
+                        "to keep this one's changes, copy them into {} (they become local modifications)",
+                        existing.dir.display()
+                    ),
+                    Kind::Linked => format!(
+                        "to keep this one's changes, copy them into {}, where the skill is edited",
+                        existing.dir.display()
+                    ),
+                };
+                let what = match existing.kind {
+                    Kind::Linked => "the linked skill",
+                    _ => "the canon's skill",
                 };
                 plan.left(
                     &s.path,
                     format!(
-                        "it differs from {what} {name} ({}); to keep that one and move this to the backup, run `skiman adopt {name} --from {}`; to keep this one, copy what you want into {} first",
+                        "it differs from {what} {name} ({}); to keep that one and move this to the backup, run `skiman adopt {name} --from {}`; {keep_this}",
                         existing.dir.display(),
                         shell_path(&existing.dir),
-                        existing.dir.display()
                     ),
                 );
             }
@@ -839,15 +949,13 @@ impl Context<'_> {
 
     /// Plans a linked folder for the skill `name` when every link of `keep`
     /// names the same folder kept outside the read directories and the
-    /// canon (the first such hop on its way: [`hops`]) and every real
-    /// folder of `keep` lies inside the read directories (it then holds
-    /// the same, so it moves to the backup). Whether it was planned; when
-    /// the links lead elsewhere but disagree, the entries are left.
-    fn register(&self, name: &str, keep: &[Seen], plan: &mut Plan) -> bool {
+    /// canon (the first such hop on its way: [`hops`]); the real folders of
+    /// `keep` hold the same, so they go to the backup. `None` when no link
+    /// leads to such a folder; when the links disagree, the entries are left.
+    fn register(&self, name: &str, keep: &[Seen], plan: &mut Plan) -> Option<Outcome> {
         let links: Vec<&Seen> = keep.iter().filter(|s| s.link.is_some()).collect();
-        let elsewhere = |s: &&Seen| self.linked.admits(&s.folder);
-        if links.is_empty() || !links.iter().any(elsewhere) {
-            return false;
+        if !links.iter().any(|s| self.linked.admits(&s.folder)) {
+            return None;
         }
         let chosen: Vec<Option<PathBuf>> = links
             .iter()
@@ -858,45 +966,41 @@ impl Context<'_> {
             })
             .collect();
         let first = chosen.first().cloned().flatten();
-        let agreed = match &first {
-            Some(first) => chosen.iter().all(|c| c.as_ref() == Some(first)),
-            None => false,
-        };
+        let agreed = first
+            .as_ref()
+            .is_some_and(|first| chosen.iter().all(|c| c.as_ref() == Some(first)));
         let Some(path) = first.filter(|_| agreed) else {
-            let named: BTreeSet<String> = chosen
+            // Each link by where it leads: the folder it registers, or the
+            // folder it reaches when none on its way could be.
+            let named: BTreeSet<String> = links
                 .iter()
-                .flatten()
-                .map(|p| p.display().to_string())
+                .zip(&chosen)
+                .map(|(s, c)| c.as_ref().unwrap_or(&s.folder).display().to_string())
                 .collect();
-            let why = if named.is_empty() {
-                format!(
-                    "its links lead outside the tool directories, but through no folder skiman could register; adopt it as an own skill with `skiman adopt {name} --copy`"
-                )
-            } else {
-                format!(
-                    "its links name different folders ({}); register the one to keep with `skiman linked add <path> --id {name}`, or adopt a copy with `skiman adopt {name} --copy`",
-                    named.into_iter().collect::<Vec<_>>().join(", ")
-                )
-            };
+            let why = format!(
+                "its links lead to different folders ({}), and skiman registers one folder per skill; register the one to keep with `skiman linked add <path> --id {name}`, or adopt a copy with `skiman adopt {name} --copy`",
+                named.into_iter().collect::<Vec<_>>().join(", ")
+            );
             for s in keep {
                 plan.left(&s.path, why.clone());
             }
-            return true;
+            return Some(Outcome::Left);
         };
         for s in keep.iter().filter(|s| s.link.is_none()) {
             let why = Why::Duplicate {
                 name: name.to_owned(),
                 disabled: false,
             };
-            plan.moves.push(moved_ref(s, why));
+            plan.moves.push(moved(s, why));
         }
         plan.registrations.push(Registration {
             id: name.to_owned(),
             written: root::written_form(self.paths.home(), &path),
             path,
             names: vec![name.to_owned()],
+            entries: links.iter().map(|s| s.path.clone()).collect(),
         });
-        true
+        Some(Outcome::Planned)
     }
 
     /// Why the copy in `keep` is left instead of copied in as an own skill:
@@ -923,30 +1027,14 @@ impl Context<'_> {
         })
     }
 
-    /// Plans the copy of `keep`'s content as the own skill `name` (in
-    /// `group`), checked with the everyday rules; every entry goes to the
-    /// backup. A copy that breaks a rule is left with why.
-    fn copy(&self, name: &str, keep: Vec<Seen>, group: Option<&str>, plan: &mut Plan) {
-        let skill = skill_path(group, name);
-        let files = match &keep[0].files {
-            Ok(files) => files.clone(),
-            Err(why) => {
-                for s in &keep {
-                    plan.left(&s.path, why.clone());
-                }
-                return;
-            }
-        };
-        if let Some(group) = group
-            && let Err(refusal) = names::check_group(self.paths, self.repo, group, name)
-        {
-            for s in &keep {
-                plan.left(&s.path, refusal.message.clone());
-            }
-            return;
-        }
+    /// Why the files `files` cannot be the own skill `name` at the canon
+    /// path `skill`: they break an everyday rule there.
+    fn check_copy(&self, name: &str, skill: &str, files: &[SnapshotFile]) -> Result<(), String> {
         let change = crate::change::Change {
-            pieces: vec![(skill.clone(), crate::change::Want::Folder(files.clone()))],
+            pieces: vec![(
+                skill.to_owned(),
+                crate::change::Want::Folder(files.to_vec()),
+            )],
             command: "adopt",
             save_files: false,
         };
@@ -956,27 +1044,47 @@ impl Context<'_> {
             consistency: BTreeSet::from([name.to_owned()]),
             ..Scope::default()
         };
-        if let Err(refusal) = rules::validate_write(&change.overlay(&tree), &scope) {
-            for s in &keep {
-                plan.left(&s.path, refusal.message.clone());
+        rules::validate_write(&change.overlay(&tree), &scope).map_err(|f| f.message)
+    }
+
+    /// Plans the copy of `keep`'s content as the own skill `name` (in
+    /// `group`), checked with the everyday rules; every entry goes to the
+    /// backup. A copy that cannot be read or breaks a rule is left with why.
+    fn copy(&self, name: &str, keep: Vec<Seen>, group: Option<&str>, plan: &mut Plan) -> Outcome {
+        let skill = skill_path(group, name);
+        let checked = keep[0].files.clone().and_then(|files| {
+            if let Some(group) = group {
+                names::check_group(self.paths, self.repo, group, name).map_err(|f| f.message)?;
             }
-            return;
-        }
+            self.check_copy(name, &skill, &files)?;
+            Ok(files)
+        });
+        let files = match checked {
+            Ok(files) => files,
+            Err(why) => {
+                for s in &keep {
+                    plan.left(&s.path, why.clone());
+                }
+                return Outcome::Left;
+            }
+        };
         plan.copies.push(Copy {
             name: name.to_owned(),
             skill,
             from: keep[0].path.clone(),
             files,
+            replaces: false,
         });
-        for s in keep {
+        for s in &keep {
             plan.moves.push(moved(s, Why::Copied(name.to_owned())));
         }
+        Outcome::Planned
     }
 
     /// Registers the parent folder once instead, when two or more planned
     /// registrations name folders in one parent whose skills, as `linked
     /// add` would read it, are exactly theirs, under the id `linked add`
-    /// would give it.
+    /// would give it, when no other planned registration has that id.
     fn merge_registrations(&self, plan: &mut Plan) {
         let mut by_parent: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
         for (i, r) in plan.registrations.iter().enumerate() {
@@ -985,6 +1093,7 @@ impl Context<'_> {
                 by_parent.entry(parent.to_owned()).or_default().push(i);
             }
         }
+        let mut ids: BTreeSet<String> = plan.registrations.iter().map(|r| r.id.clone()).collect();
         let mut merged = Vec::new();
         let mut gone = BTreeSet::new();
         for (parent, members) in by_parent.into_iter().filter(|(_, m)| m.len() > 1) {
@@ -994,7 +1103,7 @@ impl Context<'_> {
                 .collect();
             let id = crate::commands::linked::default_id(&parent);
             if linked::invalid_id(&id).is_some()
-                || names.contains(&id)
+                || ids.contains(&id)
                 || !self.linked.admits(&parent)
             {
                 continue;
@@ -1016,11 +1125,16 @@ impl Context<'_> {
                 _ => false,
             });
             if holds {
-                gone.extend(members);
+                gone.extend(members.iter().copied());
+                ids.insert(id.clone());
                 merged.push(Registration {
                     written: root::written_form(self.paths.home(), &parent),
                     path: parent,
                     names: names.into_iter().collect(),
+                    entries: members
+                        .iter()
+                        .flat_map(|&i| plan.registrations[i].entries.clone())
+                        .collect(),
                     id,
                 });
             }
@@ -1037,70 +1151,61 @@ impl Context<'_> {
     /// Leaves, with why, each planned registration that `linked add` would
     /// refuse with every planned one added: an id `skiman.toml` already
     /// has, a folder that is not read as wanted, or one that would break a
-    /// registration that works now.
+    /// registration that works now. What else this run planned for its
+    /// skills (their real folders to the backup) is left with it.
     fn check_registrations(&self, plan: &mut Plan) {
-        loop {
-            let tables: Vec<(&str, &Path)> = plan
+        while let Some((id, why)) = self.refused_registration(&plan.registrations) {
+            let at = plan
                 .registrations
                 .iter()
-                .map(|r| (r.id.as_str(), r.path.as_path()))
-                .collect();
-            let taken = plan.registrations.iter().find_map(|r| {
-                let entry = self.manifest.linked().into_iter().find(|e| e.id == r.id)?;
-                let at = entry.path.unwrap_or_else(|m| m.path.unwrap_or_default());
-                Some((
-                    r.id.clone(),
-                    format!(
-                        "skiman.toml already has [linked.{}] for {at}; if that folder is gone for good, run `skiman linked remove {}`, then `skiman adopt {}` again",
-                        r.id,
-                        r.id,
-                        r.names.join(" ")
-                    ),
-                ))
-            });
-            let refused = match (taken, self.with_tables(&tables)) {
-                (Some(taken), _) => Some(taken),
-                (None, None) => plan.registrations.first().map(|r| {
-                    (
-                        r.id.clone(),
-                        "skiman.toml cannot take the new table".to_owned(),
-                    )
-                }),
-                (None, Some(text)) => self.refused_registration(&text, &plan.registrations),
-            };
-            let Some((id, why)) = refused else {
-                return;
-            };
-            let at = plan.registrations.iter().position(|r| r.id == id).unwrap();
+                .position(|r| r.id == id)
+                .expect("a planned registration");
             let gone = plan.registrations.remove(at);
-            // Its real folders were planned as its duplicates; they stay too.
-            plan.moves.retain(
-                |m| !matches!(&m.why, Why::Duplicate { name, .. } if gone.names.contains(name)),
-            );
             for name in &gone.names {
-                plan.left(
-                    &gone.path,
-                    format!("skill {name} is not registered from here: {why}"),
-                );
+                let why = format!("skill {name} is not registered: {why}");
+                plan.withdraw(name, &why);
+            }
+            for entry in &gone.entries {
+                plan.left(entry, format!("{} is not registered: {why}", gone.written));
             }
         }
     }
 
-    /// The first planned registration in `registrations` that the canon's
-    /// `skiman.toml` as `text` makes fail, and why.
-    fn refused_registration(
-        &self,
-        text: &str,
-        registrations: &[Registration],
-    ) -> Option<(String, String)> {
-        let candidate = match Manifest::parse(text) {
-            Ok(candidate) => candidate,
-            Err(e) => return registrations.first().map(|r| (r.id.clone(), e.to_string())),
-        };
-        let home = self.paths.home();
-        let read = Linked::read(home, self.repo, &candidate);
+    /// The first planned registration of `registrations` that fails, and
+    /// why: its id is taken, its folder is not read as one holding exactly
+    /// its skills, or adding it breaks a registration that works now.
+    fn refused_registration(&self, registrations: &[Registration]) -> Option<(String, String)> {
         for r in registrations {
-            let folder = read.folders.iter().find(|f| f.id == r.id)?;
+            if let Some(entry) = self.manifest.linked().into_iter().find(|e| e.id == r.id) {
+                let at = entry.path.unwrap_or_else(|m| m.path.unwrap_or_default());
+                return Some((
+                    r.id.clone(),
+                    format!(
+                        "another linked folder, [linked.{}] at {at}, has the id `{}`; register this one under another id with `skiman linked add {} --id <id>`, or, if that folder is gone for good, run `skiman linked remove {}` and adopt again",
+                        r.id,
+                        r.id,
+                        shell_path(&r.path),
+                        r.id
+                    ),
+                ));
+            }
+        }
+        let read = |tables: &[&Registration]| {
+            let tables: Vec<(&str, &Path)> = tables
+                .iter()
+                .map(|r| (r.id.as_str(), r.path.as_path()))
+                .collect();
+            let text = self.with_tables(&tables)?;
+            let candidate = Manifest::parse(&text).ok()?;
+            Some(Linked::read(self.paths.home(), self.repo, &candidate))
+        };
+        let all: Vec<&Registration> = registrations.iter().collect();
+        let Some(together) = read(&all) else {
+            let r = registrations.first()?;
+            return Some((r.id.clone(), "skiman.toml cannot take its table".to_owned()));
+        };
+        for r in registrations {
+            let folder = together.folders.iter().find(|f| f.id == r.id)?;
             let why = match &folder.state {
                 State::Read(_) => {
                     let names: BTreeSet<String> = Linked::skill_names(folder).into_iter().collect();
@@ -1121,33 +1226,28 @@ impl Context<'_> {
                 return Some((r.id.clone(), why));
             }
         }
-        // Nor may a registration that works now break.
-        for was in self
-            .linked
-            .folders
+        // Nor may a registration that works now break: name the planned one
+        // that breaks it on its own.
+        let (broken, why) = together.broken_since(&self.linked)?;
+        let culprit = registrations
             .iter()
-            .filter(|f| !matches!(f.state, State::Broken(_)))
-        {
-            if let Some(now) = read.folders.iter().find(|f| f.id == was.id)
-                && let State::Broken(why) = &now.state
-            {
-                let r = registrations.first()?;
-                return Some((
-                    r.id.clone(),
-                    format!("it would break linked folder `{}` ({why})", was.id),
-                ));
-            }
-        }
-        None
+            .find(|r| read(&[r]).is_some_and(|alone| alone.broken_since(&self.linked).is_some()))
+            .unwrap_or(&registrations[0]);
+        Some((
+            culprit.id.clone(),
+            format!("it would break linked folder `{broken}` ({why})"),
+        ))
     }
 
     /// The canon's `skiman.toml` with a `[linked.<id>]` table for each of
-    /// `tables`; `None` when an id is taken or the file cannot take one.
+    /// `tables`; `None` when an id is taken, twice in `tables` or in the
+    /// file, or the file cannot take one.
     fn with_tables(&self, tables: &[(&str, &Path)]) -> Option<String> {
         let file = self.repo.manifest_file();
         let mut text = crate::fsutil::read_text(&file).ok()?.unwrap_or_default();
+        let mut ids = BTreeSet::new();
         for (id, path) in tables {
-            if self.manifest.linked().iter().any(|e| e.id == *id) {
+            if !ids.insert(*id) || self.manifest.linked().iter().any(|e| e.id == *id) {
                 return None;
             }
             let written = root::written_form(self.paths.home(), path);
@@ -1167,22 +1267,23 @@ enum Picked {
 
 /// What `from` picks among the entries `seen` of the skill `name` and the
 /// skill the canon or a linked folder has. Refuses (exit 1) what picks no
-/// copy, a tool whose directories hold copies that differ, and an entry
-/// picked over an existing skill (copy what you want into it by hand).
+/// copy, a tool whose directories hold copies that differ, a copy that
+/// cannot be read, and an entry picked over a third-party or linked skill
+/// (adopt never writes over those).
 fn pick(
     name: &str,
     seen: &[Seen],
     existing: Option<&Existing>,
-    from: &From,
+    from: &Keep,
     paths: &Paths,
 ) -> Result<Picked, Failure> {
     let refused = |why: String| Failure::refused(format!("{why}; nothing was changed"));
     let entry = match from {
-        From::Tool(id) => {
+        Keep::Tool(id) => {
             let tool = crate::tools::TOOLS
                 .iter()
                 .find(|t| t.id == *id)
-                .expect("clap accepts only known tool ids");
+                .expect("--from takes only known tool ids");
             let home = paths.home();
             let mut dirs: Vec<PathBuf> = std::iter::once(tool.tool_dir(home))
                 .chain(tool.extra_skill_dirs(home))
@@ -1209,24 +1310,20 @@ fn pick(
             }
             first
         }
-        From::Path(given) => {
+        Keep::Path(given) => {
             let real = given.canonicalize().ok();
             if let Some(existing) = existing
-                && existing.dir.canonicalize().ok() == real
                 && real.is_some()
+                && existing.dir.canonicalize().ok() == real
             {
                 return Ok(Picked::Existing);
             }
+            let spelled = given
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .map(|p| p.join(given.file_name().unwrap_or_default()));
             let found = seen.iter().position(|s| {
-                s.path == *given
-                    || s.real == *given
-                    || given
-                        .parent()
-                        .and_then(|p| p.canonicalize().ok())
-                        .is_some_and(|p| {
-                            Some(p.join(given.file_name().unwrap_or_default()))
-                                == Some(s.real.clone())
-                        })
+                s.path == *given || s.real == *given || spelled.as_ref() == Some(&s.real)
             });
             let Some(found) = found else {
                 let mut copies: Vec<String> =
@@ -1243,26 +1340,38 @@ fn pick(
             found
         }
     };
-    if let Some(existing) = existing {
-        if seen[entry].holds(&existing.files) {
-            return Ok(Picked::Existing);
-        }
+    if let Err(why) = &seen[entry].files
+        && (existing.is_some() || seen[entry].link.is_none())
+    {
         return Err(refused(format!(
-            "skill {name} is in {} already, and adopt never writes over it; copy what you want from {} into it by hand, then run `skiman adopt {name} --from {}`",
-            existing.dir.display(),
-            seen[entry].path.display(),
-            shell_path(&existing.dir)
+            "{} cannot be read: {why}",
+            seen[entry].path.display()
         )));
     }
-    Ok(Picked::Entry(entry))
-}
-
-fn moved(s: Seen, why: Why) -> Move {
-    moved_ref(&s, why)
+    let Some(existing) = existing else {
+        return Ok(Picked::Entry(entry));
+    };
+    if existing.held_by(&seen[entry]) {
+        return Ok(Picked::Existing);
+    }
+    match existing.kind {
+        Kind::Own(_) => Ok(Picked::Entry(entry)),
+        Kind::ThirdParty => Err(refused(format!(
+            "skill {name} is a third-party skill, and adopt never writes over it; copy the changes you want from {} into {} (they become local modifications), then run `skiman adopt {name} --from {}`",
+            seen[entry].path.display(),
+            existing.dir.display(),
+            shell_path(&existing.dir)
+        ))),
+        Kind::Linked => Err(refused(format!(
+            "skill {name} is a linked skill in {}, which skiman never writes; copy the changes you want into it there, then run `skiman adopt {name} --from {}`",
+            existing.dir.display(),
+            shell_path(&existing.dir)
+        ))),
+    }
 }
 
 /// The move of `s`, a link or a folder whose content was read.
-fn moved_ref(s: &Seen, why: Why) -> Move {
+fn moved(s: &Seen, why: Why) -> Move {
     Move {
         resolution: on_disk_resolution(&s.real),
         path: s.path.clone(),
@@ -1381,9 +1490,11 @@ fn shell_path(path: &Path) -> String {
 struct NpxRecord {
     source: String,
     url: Option<String>,
-    /// The folder of the skill in the source, without `SKILL.md`.
+    /// The folder of the skill in the source, without `SKILL.md`; `None`
+    /// for the source's top.
     path: Option<String>,
-    commit: Option<String>,
+    /// The commit, or else the ref, it was installed at.
+    version: Option<String>,
 }
 
 impl NpxRecord {
@@ -1395,48 +1506,71 @@ impl NpxRecord {
         text
     }
 
-    /// The `skiman add` command that installs the same skill: a GitHub tree
-    /// URL at the recorded commit when both are known, else the source.
+    /// The `skiman add` command that installs the same skill under `name`:
+    /// a GitHub tree URL when the source is on GitHub and the version is
+    /// known, else the source with `--ref` and, for a folder below its
+    /// top, `--skill` with that folder's name.
     fn add_command(&self, name: &str) -> String {
-        let github = self
-            .url
-            .as_deref()
-            .and_then(|u| u.strip_prefix("https://github.com/"))
+        let url = self.url.as_deref().unwrap_or(&self.source);
+        let github = url
+            .strip_prefix("https://github.com/")
             .map(|rest| rest.trim_end_matches('/').trim_end_matches(".git"));
-        match (github, &self.commit, &self.path) {
-            (Some(repo), Some(commit), Some(path)) if !path.is_empty() => {
-                format!("skiman add https://github.com/{repo}/tree/{commit}/{path} --name {name}")
-            }
-            _ => format!(
-                "skiman add {} --name {name}",
-                self.url.as_deref().unwrap_or(&self.source)
-            ),
+        if let (Some(repo), Some(version)) = (github, &self.version) {
+            let path = self
+                .path
+                .as_deref()
+                .map(|p| format!("/{p}"))
+                .unwrap_or_default();
+            return format!(
+                "skiman add https://github.com/{repo}/tree/{version}{path} --name {name}"
+            );
         }
+        let mut command = format!("skiman add {url}");
+        if let Some(version) = &self.version {
+            command.push_str(&format!(" --ref {version}"));
+        }
+        if let Some(folder) = self.path.as_deref().and_then(|p| p.rsplit('/').next()) {
+            command.push_str(&format!(" --skill {folder}"));
+        }
+        command.push_str(&format!(" --name {name}"));
+        command
     }
 }
 
 /// The record `npx skills` keeps for the global skill `name`: in
 /// `$XDG_STATE_HOME/skills/.skill-lock.json` when that variable is set,
-/// else `~/.agents/.skill-lock.json` (where vercel-labs/skills 1.9.1 keeps
-/// it). `None` when there is none or it cannot be read.
+/// else in `~/.agents/.skill-lock.json` (where vercel-labs/skills 1.9.1
+/// keeps it); both are read, since the variable may differ between the
+/// shell that ran `npx skills` and this one. `None` when neither records it.
 fn npx_record(home: &Path, name: &str) -> Option<NpxRecord> {
-    let file = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        Some(state) => PathBuf::from(state).join("skills/.skill-lock.json"),
-        None => home.join(".agents/.skill-lock.json"),
-    };
-    let lock: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    let entry = lock.get("skills")?.get(name)?;
-    let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
-    let path = text("skillPath").map(|p| {
-        p.trim_end_matches("SKILL.md")
-            .trim_end_matches('/')
-            .to_owned()
-    });
-    Some(NpxRecord {
-        source: text("source")?,
-        url: text("sourceUrl"),
-        path,
-        commit: text("commit"),
+    let state = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty());
+    let files = state
+        .map(|state| PathBuf::from(state).join("skills/.skill-lock.json"))
+        .into_iter()
+        .chain([home.join(".agents/.skill-lock.json")]);
+    files.into_iter().find_map(|file| {
+        let lock: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        let entry = lock.get("skills")?.get(name)?;
+        let text = |key: &str| {
+            entry
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        let path = text("skillPath")
+            .map(|p| {
+                p.trim_end_matches("SKILL.md")
+                    .trim_end_matches('/')
+                    .to_owned()
+            })
+            .filter(|p| !p.is_empty());
+        Some(NpxRecord {
+            source: text("source")?,
+            url: text("sourceUrl"),
+            path,
+            version: text("commit").or_else(|| text("ref")),
+        })
     })
 }
 
@@ -1448,12 +1582,16 @@ struct Clone {
 
 impl Clone {
     /// `skiman add <url> --ref <commit> --name <name>`: the clone's commit,
-    /// installed under the entry's name, whatever its `SKILL.md` says.
+    /// installed under the entry's name, whatever its `SKILL.md` says. A
+    /// local folder has no versions, so it gets no `--ref`.
     fn add_command(&self, name: &str) -> String {
-        format!(
-            "skiman add {} --ref {} --name {name}",
-            self.url, self.commit
-        )
+        match check_url(&self.url) {
+            Ok(UrlKind::Local) => format!("skiman add {} --name {name}", self.url),
+            _ => format!(
+                "skiman add {} --ref {} --name {name}",
+                self.url, self.commit
+            ),
+        }
     }
 }
 
@@ -1483,6 +1621,42 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    fn npx(url: &str, path: Option<&str>, version: Option<&str>) -> NpxRecord {
+        NpxRecord {
+            source: "acme/skills".to_owned(),
+            url: Some(url.to_owned()),
+            path: path.map(str::to_owned),
+            version: version.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_add_command_for_an_npx_install_installs_the_same_folder_at_the_same_version() {
+        let github = "https://github.com/acme/skills.git";
+        let other = "https://git.example.com/acme/skills.git";
+        for (record, command) in [
+            (
+                npx(github, Some("skills/web"), Some("abc")),
+                "skiman add https://github.com/acme/skills/tree/abc/skills/web --name web",
+            ),
+            (
+                npx(github, None, Some("abc")),
+                "skiman add https://github.com/acme/skills/tree/abc --name web",
+            ),
+            (
+                npx(github, Some("skills/web"), None),
+                "skiman add https://github.com/acme/skills.git --skill web --name web",
+            ),
+            (
+                npx(other, Some("skills/web"), Some("abc")),
+                "skiman add https://git.example.com/acme/skills.git --ref abc --skill web --name web",
+            ),
+        ] {
+            assert_eq!(record.add_command("web"), command);
+        }
+        assert_eq!(npx(github, None, None).describe(), github);
+    }
 
     #[test]
     fn the_hops_of_an_apps_link_start_with_its_stable_link_and_end_at_the_folder() {

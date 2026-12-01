@@ -101,20 +101,11 @@ fn run_add(path: &Path, id: Option<String>) -> Result<Exit, Failure> {
         }
         // Nor may it take the place of a registration that works now.
         let current = Linked::read(home, &repo, &manifest);
-        for was in current
-            .folders
-            .iter()
-            .filter(|f| !matches!(f.state, State::Broken(_)))
-        {
-            if let Some(now) = linked.folders.iter().find(|f| f.id == was.id)
-                && let State::Broken(why) = &now.state
-            {
-                return Err(Failure::refused(format!(
-                    "{} cannot be registered as `{id}`: it would break linked folder `{}` ({why})",
-                    absolute.display(),
-                    now.id
-                )));
-            }
+        if let Some((broken, why)) = linked.broken_since(&current) {
+            return Err(Failure::refused(format!(
+                "{} cannot be registered as `{id}`: it would break linked folder `{broken}` ({why})",
+                absolute.display()
+            )));
         }
     }
     ignore_linked(&repo)?;

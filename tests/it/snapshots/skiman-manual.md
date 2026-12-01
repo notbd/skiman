@@ -298,12 +298,13 @@ steps copied it. `skiman sync` and `skiman doctor` name each one.
 2. Show the user the plan, then run `skiman adopt --yes`. Name skills to
    adopt only those; `--group <group>` puts the named own skills in a group.
 3. For each skill left, follow its message:
-   - Copies that differ, or a copy that differs from the canon's skill:
-     ask the user which one to keep, then run
-     `skiman adopt <name> --from <path of that copy> --yes` (the canon's
-     folder keeps the canon's). Adopt never writes over a skill the canon
-     has: to keep changes from the other copy, copy them into
-     `skills/<name>/` first.
+   - Copies that differ, or a copy that differs from the skill the canon
+     or a linked folder has: ask the user which one to keep, then run
+     `skiman adopt <name> --from <path of that copy> --yes` (the skill's
+     own folder keeps it). A copy picked over an own skill replaces its
+     folder; show the user `git diff` in the canon afterwards. Adopt never
+     writes over a third-party or linked skill: to keep changes from the
+     other copy, copy them into the folder the message names first.
    - A git clone or a skill `npx skills` installed: run the commands the
      message names to track its upstream, or ask whether to adopt it as an
      own skill with `skiman adopt <name> --copy --yes`.

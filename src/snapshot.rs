@@ -45,7 +45,7 @@ pub struct Snapshot {
 
 /// Names of the files that configure a git repository, matched in any ASCII
 /// case at any depth, like `.git`.
-const GIT_FILES: &[&str] = &[".gitignore", ".gitattributes", ".gitmodules"];
+pub const GIT_FILES: &[&str] = &[".gitignore", ".gitattributes", ".gitmodules"];
 
 impl Snapshot {
     pub fn file(&self, path: &str) -> Option<&SnapshotFile> {

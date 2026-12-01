@@ -19,7 +19,7 @@ use crate::change::{self, Change, Want};
 use crate::commands::linked::{ignore_linked, write_manifest};
 use crate::commands::{confirm, has_terminal};
 use crate::failure::{Failure, finish};
-use crate::foreign::{From, Left, Move, Plan, Registration, Request, Was, Why, dir_id, read_copy};
+use crate::foreign::{Keep, Left, Move, Plan, Registration, Request, Was, Why, dir_id, read_copy};
 use crate::manifest;
 use crate::paths::Paths;
 use crate::project::root;
@@ -142,9 +142,9 @@ fn left_exit(left: &[Left]) -> Exit {
 }
 
 /// `--from`: an agent tool's id, or a path (relative to the current folder).
-fn parse_from(paths: &Paths, from: &str) -> Result<From, Failure> {
+fn parse_from(paths: &Paths, from: &str) -> Result<Keep, Failure> {
     if let Some(tool) = TOOLS.iter().find(|tool| tool.id == from) {
-        return Ok(From::Tool(tool.id));
+        return Ok(Keep::Tool(tool.id));
     }
     let cwd = std::env::current_dir()
         .map_err(|e| Failure::operational(format!("cannot read the current directory: {e}")))?;
@@ -156,7 +156,7 @@ fn parse_from(paths: &Paths, from: &str) -> Result<From, Failure> {
             ids.join(", ")
         )));
     }
-    Ok(From::Path(path))
+    Ok(Keep::Path(path))
 }
 
 /// Writes every own skill of `plan`, then registers its linked folders:
@@ -231,12 +231,20 @@ fn print_plan(home: &Path, plan: &Plan) {
         out!("nothing to adopt");
     }
     for copy in &plan.copies {
-        out!(
-            "copy {} to {} as own skill {}",
-            shown(&copy.from),
-            copy.skill,
-            copy.name
-        );
+        if copy.replaces {
+            out!(
+                "replace {} with {} (the canon's content goes to the backup)",
+                copy.skill,
+                shown(&copy.from)
+            );
+        } else {
+            out!(
+                "copy {} to {} as own skill {}",
+                shown(&copy.from),
+                copy.skill,
+                copy.name
+            );
+        }
     }
     for Registration {
         id, written, names, ..
@@ -261,10 +269,7 @@ fn print_plan(home: &Path, plan: &Plan) {
             ),
             Why::Copied(name) => format!("copied into the canon as {name}"),
             Why::NotPicked(name) => format!("another copy of {name} is kept"),
-            Why::Dangling => match &entry.was {
-                Was::Link(target) => format!("its target {} is missing", target.display()),
-                _ => "its target is missing".to_owned(),
-            },
+            Why::Dangling { missing } => format!("{} is missing", shown(missing)),
             Why::CutShort => "finishes a move to a backup that was cut short".to_owned(),
         };
         out!("move {} to the backup: {why}", shown(&entry.path));

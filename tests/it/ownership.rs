@@ -102,7 +102,7 @@ linked [..]/home/.gemini/config/skills/pdf
 
 "#]])
         .stderr_eq(str![[r#"
-warning: [..]/home/.claude/skills/pdf is occupied by an entry skiman does not own, so skill pdf is not linked there; move it away, then run `skiman sync`
+warning: [..]/home/.claude/skills/pdf is occupied by an entry skiman does not own, so skill pdf is not linked there; when it is a copy of that skill, `skiman adopt pdf` settles it, otherwise move it away, then run `skiman sync`
 
 "#]]);
 
@@ -129,8 +129,8 @@ fn a_regular_file_and_a_folder_without_skill_md_at_a_wanted_name_are_occupied_pa
         .assert()
         .code(3)
         .stderr_eq(str![[r#"
-warning: [..]/home/.agents/skills/notes is occupied by an entry skiman does not own, so skill notes is not linked there; move it away, then run `skiman sync`
-warning: [..]/home/.agents/skills/pdf is occupied by an entry skiman does not own, so skill pdf is not linked there; move it away, then run `skiman sync`
+warning: [..]/home/.agents/skills/notes is occupied by an entry skiman does not own, so skill notes is not linked there; when it is a copy of that skill, `skiman adopt notes` settles it, otherwise move it away, then run `skiman sync`
+warning: [..]/home/.agents/skills/pdf is occupied by an entry skiman does not own, so skill pdf is not linked there; when it is a copy of that skill, `skiman adopt pdf` settles it, otherwise move it away, then run `skiman sync`
 
 "#]]);
     assert_eq!(tree(&codex), before);
@@ -150,7 +150,7 @@ fn sync_hook_exits_0_on_occupied_paths_and_reports_each_one_once() {
         .assert()
         .code(0)
         .stdout_eq(str![[r#"
-skiman: [..]/home/.agents/skills/notes is occupied by an entry skiman does not own, so skill notes is not linked there; move it away, then run `skiman sync`
+skiman: [..]/home/.agents/skills/notes is occupied by an entry skiman does not own, so skill notes is not linked there; when it is a copy of that skill, `skiman adopt notes` settles it, otherwise move it away, then run `skiman sync`
 
 "#]]);
     assert_eq!(sync_hook_stdout(&sandbox), "");
@@ -560,7 +560,7 @@ fn init_with_a_foreign_skill_points_to_adopt_when_the_canon_has_skills() {
         .stderr_eq(str![[r#"
 warning: foreign skill [..]/home/.claude/skills/theirs is not managed by skiman; bring it in with `skiman adopt theirs` (`--dry-run` shows how first)
 warning: the shared body [..]/canon/instructions/shared.md is missing, so every instruction file linked to it leads nowhere; make it a file (it may be empty)
-hint: the tool directories hold foreign skills; bring them all into the canon with `skiman adopt` (`skiman adopt --dry-run` shows how first)
+hint: the tool directories hold foreign skills; bring them under skiman with `skiman adopt` (`skiman adopt --dry-run` shows how first)
 
 "#]]);
 }

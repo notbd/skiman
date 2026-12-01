@@ -84,7 +84,7 @@ pub enum Command {
     Adopt {
         /// Names of the skills to adopt [default: every foreign skill and dangling link]
         names: Vec<String>,
-        /// The copy to keep of the one skill named: an agent tool's id, or the path of a copy (the canon's folder keeps the canon's)
+        /// The copy to keep of the one skill named: an agent tool's id, or the path of a copy (the skill's own folder in the canon or a linked folder keeps it)
         #[arg(long, value_name = "tool id|path")]
         from: Option<String>,
         /// Group to put the named own skills in, nested folders joined with `/`: skills/<group>/<name>

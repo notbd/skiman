@@ -258,7 +258,7 @@ fn hint_not_owned(report: &sync::Report, repo: &Canon) {
     }
     if foreign {
         err!(
-            "hint: the tool directories hold foreign skills; bring them all into the canon with `skiman adopt` (`skiman adopt --dry-run` shows how first)"
+            "hint: the tool directories hold foreign skills; bring them under skiman with `skiman adopt` (`skiman adopt --dry-run` shows how first)"
         );
     }
     if refused {

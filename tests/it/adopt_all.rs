@@ -1469,3 +1469,58 @@ fn a_picked_copy_inside_a_copy_not_picked_is_left_and_nothing_is_written() {
         assert_eq!(std::fs::read_link(&picked).unwrap(), inner);
     }
 }
+
+/// `--from` the canon's own folder, as adopt advises for a copy that
+/// differs, is carried out even when a duplicate inside that copy has to
+/// move first: only the copy `--from` names has to move last.
+#[test]
+fn from_the_canon_with_a_duplicate_inside_a_differing_copy_is_carried_out() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    sandbox
+        .skiman()
+        .args(["new", "foo", "-d", "Own foo"])
+        .assert()
+        .code(0);
+    let canon = read(sandbox.canon().join("skills/foo/SKILL.md"));
+    let outer = sandbox.tool_dir(Tool::Codex).join("foo");
+    std::fs::remove_file(&outer).unwrap();
+    write(outer.join("SKILL.md"), format!("{canon}V2\n"));
+    write(outer.join("sub/SKILL.md"), &canon);
+    let claude = sandbox.tool_dir(Tool::ClaudeCode).join("foo");
+    std::fs::remove_file(&claude).unwrap();
+    symlink(outer.join("sub"), &claude).unwrap();
+
+    let from = sandbox.canon().join("skills/foo").display().to_string();
+    let (code, stdout, stderr) = adopt(&sandbox, &["foo", "--from", &from, "--yes"]);
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    for tool in [Tool::ClaudeCode, Tool::Codex] {
+        assert_eq!(
+            std::fs::read_link(sandbox.tool_dir(tool).join("foo")).unwrap(),
+            sandbox.canon().join("skills/foo")
+        );
+    }
+}
+
+/// A `--from` path that is there but is no copy is refused when no
+/// foreign copy is left too: adopt says it took nothing from it.
+#[test]
+fn a_from_path_that_is_no_copy_is_refused_when_nothing_is_left() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    sandbox
+        .skiman()
+        .args(["new", "foo", "-d", "Own foo"])
+        .assert()
+        .code(0);
+    let elsewhere = skill(&sandbox.home().join("Downloads/foo"), "Newer.\n");
+
+    let (code, _, stderr) = adopt(
+        &sandbox,
+        &["foo", "--from", &elsewhere.display().to_string(), "--yes"],
+    );
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("is no copy of skill foo"), "{stderr}");
+}

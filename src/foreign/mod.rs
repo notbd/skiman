@@ -133,6 +133,8 @@ pub struct Move {
     /// that folder is still the one the plan read, so a directory replaced
     /// by a link meanwhile (into a linked folder, say) moves nothing.
     pub dir: (u64, u64),
+    /// It is the entry `--from` named.
+    pub picked: bool,
     resolution: Vec<PathBuf>,
 }
 
@@ -361,6 +363,29 @@ impl Plan {
                 )));
             }
         }
+        // A `--from` path that is there but names no copy is refused, even
+        // when no foreign copy is left to pick from.
+        if let (Some(Keep::Path(given)), [name]) = (&request.from, request.names.as_slice())
+            && !gathered.seen.contains_key(name)
+            && std::fs::symlink_metadata(given).is_ok()
+        {
+            let real = given.canonicalize().ok();
+            let own = cx
+                .existing(name)
+                .ok()
+                .flatten()
+                .is_some_and(|existing| existing.dir.canonicalize().ok() == real);
+            let settled = gathered
+                .equivalent
+                .get(name)
+                .is_some_and(|links| links.iter().any(|link| link == given));
+            if !own && !settled {
+                return Err(Failure::refused(format!(
+                    "{} is no copy of skill {name}; nothing was changed",
+                    given.display()
+                )));
+            }
+        }
         for (name, seen) in gathered.seen {
             let settled = gathered.equivalent.remove(&name).unwrap_or_default();
             cx.name(&name, (seen, &settled), request, &mut plan)?;
@@ -419,7 +444,7 @@ impl Plan {
         let mut early = BTreeSet::new();
         for (i, m) in self.moves.iter().enumerate() {
             let kept = match &m.why {
-                Why::Copied(name) | Why::Duplicate { name, .. } => name,
+                Why::Copied(name) | Why::Duplicate { name, .. } if m.picked => name,
                 _ => continue,
             };
             let later = self.moves[i + 1..]
@@ -435,6 +460,13 @@ impl Plan {
                 "the copy of {name} picked with --from lies in, or leads into, another copy of it that adopt would move after it; move one of the two by hand, or pick the other"
             );
             self.withdraw(&name, &why);
+        }
+    }
+
+    /// Marks the move of the entry at `path`, the one `--from` named.
+    fn mark_picked(&mut self, path: &Path) {
+        for m in self.moves.iter_mut().filter(|m| m.path == path) {
+            m.picked = true;
         }
     }
 
@@ -623,6 +655,7 @@ impl Context<'_> {
                         why: Why::CutShort,
                         was: Was::CutShort,
                         dir: id,
+                        picked: false,
                     });
                 }
             }
@@ -761,6 +794,7 @@ impl Context<'_> {
                         },
                         was: Was::Link(target),
                         dir: id,
+                        picked: false,
                     }),
                 }
             }
@@ -868,7 +902,7 @@ impl Context<'_> {
                 keep_all.insert(0, keep);
                 (keep_all, other)
             }
-            Some(Picked::Existing) => {
+            Some(Picked::Existing(_)) => {
                 unreachable!("pick refuses the canon's folder for a new name")
             }
             None => (seen, Vec::new()),
@@ -938,6 +972,9 @@ impl Context<'_> {
             }
         }
         plan.moves.splice(mark..mark, first);
+        if let Some(path) = &picked {
+            plan.mark_picked(path);
+        }
         Ok(())
     }
 
@@ -1002,9 +1039,14 @@ impl Context<'_> {
                 plan.moves.push(moved(s, Why::Copied(name.to_owned())));
             }
             plan.moves.push(moved(kept, Why::Copied(name.to_owned())));
+            plan.mark_picked(&kept.path);
             return;
         }
-        let keep_existing = matches!(picked, Some(Picked::Existing));
+        let named = match &picked {
+            Some(Picked::Existing(named)) => Some(named.clone()),
+            _ => None,
+        };
+        let keep_existing = named.is_some();
         // Duplicates move after the copies `--from` did not pick: a run
         // stopped between them still finds the picked copy, and one stopped
         // later finds only duplicates ([`settled_by`]).
@@ -1052,6 +1094,9 @@ impl Context<'_> {
             }
         }
         plan.moves.extend(duplicates);
+        if let Some(Some(path)) = named {
+            plan.mark_picked(&path);
+        }
     }
 
     /// Whether `path` could be registered as a linked folder and neither
@@ -1414,8 +1459,9 @@ fn settled_by(seen: &[Seen], existing: Option<&Existing>) -> bool {
 
 /// The copy `--from` picked of a skill.
 enum Picked {
-    /// The skill the canon or a linked folder has.
-    Existing,
+    /// The skill the canon or a linked folder has; the entry `--from`
+    /// named, when it holds the same.
+    Existing(Option<PathBuf>),
     /// This entry of the name.
     Entry(usize),
 }
@@ -1459,11 +1505,11 @@ fn pick(
                 .iter()
                 .any(|real| real.parent().is_some_and(|p| dirs.iter().any(|d| d == p)));
             if held.is_empty() && settled_there && existing.is_some() {
-                return Ok(Picked::Existing);
+                return Ok(Picked::Existing(None));
             }
             let Some(&first) = held.first() else {
                 if settled_by(seen, existing) {
-                    return Ok(Picked::Existing);
+                    return Ok(Picked::Existing(None));
                 }
                 return Err(refused(format!(
                     "the directories of `{id}` hold no foreign copy of skill {name}"
@@ -1482,7 +1528,7 @@ fn pick(
                 && real.is_some()
                 && existing.dir.canonicalize().ok() == real
             {
-                return Ok(Picked::Existing);
+                return Ok(Picked::Existing(None));
             }
             let spelled = given
                 .parent()
@@ -1493,7 +1539,7 @@ fn pick(
                     .iter()
                     .any(|real| real == given || spelled.as_ref() == Some(real))
             {
-                return Ok(Picked::Existing);
+                return Ok(Picked::Existing(None));
             }
             let found = seen.iter().position(|s| {
                 s.path == *given || s.real == *given || spelled.as_ref() == Some(&s.real)
@@ -1503,7 +1549,7 @@ fn pick(
                 // part-way moved; one that is there is no copy of the skill.
                 let gone = std::fs::symlink_metadata(given).is_err();
                 if gone && settled_by(seen, existing) {
-                    return Ok(Picked::Existing);
+                    return Ok(Picked::Existing(None));
                 }
                 let mut copies: Vec<String> =
                     seen.iter().map(|s| s.path.display().to_string()).collect();
@@ -1531,7 +1577,7 @@ fn pick(
         return Ok(Picked::Entry(entry));
     };
     if existing.held_by(&seen[entry]) {
-        return Ok(Picked::Existing);
+        return Ok(Picked::Existing(Some(seen[entry].path.clone())));
     }
     match existing.kind {
         Kind::Own(_) => Ok(Picked::Entry(entry)),
@@ -1563,6 +1609,7 @@ fn moved(s: &Seen, why: Why) -> Move {
             (None, Err(_)) => unreachable!("a folder moves only once its content was read"),
         },
         dir: s.dir,
+        picked: false,
     }
 }
 

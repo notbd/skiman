@@ -1566,3 +1566,81 @@ fn a_gitignore_that_is_a_link_refuses_the_run_before_any_write() {
     assert!(!exists(sandbox.canon().join("skills/plain")));
     assert!(!manifest(&sandbox).contains("[linked"));
 }
+
+/// A folder kept elsewhere whose content could not be copied (a link
+/// inside) is registered by `--from` its link, and the same command run
+/// again, or after a kill at any step, finishes with nothing to do.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "needs the test hook, which only debug builds have"
+)]
+fn a_from_that_registers_a_folder_with_a_link_inside_finishes_when_run_again() {
+    let setup = |sandbox: &Sandbox| {
+        init(sandbox);
+        let kept = skill(&sandbox.home().join("apps/kept"), "");
+        write(sandbox.home().join("apps/data"), "data\n");
+        symlink("../data", kept.join("data")).unwrap();
+        let link = sandbox.tool_dir(Tool::ClaudeCode).join("kept");
+        symlink(&kept, &link).unwrap();
+        [
+            "adopt",
+            "kept",
+            "--from",
+            &link.display().to_string(),
+            "--yes",
+        ]
+        .map(String::from)
+        .to_vec()
+    };
+    let sandbox = Sandbox::new();
+    let args = setup(&sandbox);
+    sandbox.skiman().args(&args).assert().code(0);
+    sandbox
+        .skiman()
+        .args(&args)
+        .assert()
+        .code(0)
+        .stdout_eq("nothing to adopt\n");
+    assert_each_kill_finishes(setup, &["adopt:write:skiman.toml", "adopt:moved"]);
+}
+
+/// The entry `--from` names through a link to its directory is the same
+/// entry: adopt leaves it with its own reason.
+#[test]
+fn from_an_entry_named_through_a_link_keeps_its_reason() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    write(
+        sandbox.tool_dir(Tool::ClaudeCode).join("Foo_Bar/SKILL.md"),
+        skill_md("foo-bar"),
+    );
+    let alias = sandbox.home().join("cs");
+    symlink(sandbox.tool_dir(Tool::ClaudeCode), &alias).unwrap();
+
+    let from = alias.join("Foo_Bar").display().to_string();
+    let (code, _, stderr) = adopt(&sandbox, &["Foo_Bar", "--from", &from, "--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("is not a valid skill name"), "{stderr}");
+}
+
+/// A `skiman.toml` that breaks a rule takes no new table: the registration
+/// is left with the rule's line, and the own skills still go in.
+#[test]
+fn a_skiman_toml_that_breaks_a_rule_leaves_the_registrations_only() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let file = sandbox.canon().join("skiman.toml");
+    write(&file, format!("{}\n[bogus]\nkey = 1\n", read(&file)));
+    skill(&sandbox.tool_dir(Tool::ClaudeCode).join("plain"), "");
+    let kept = skill(&sandbox.home().join("apps/kept"), "");
+    symlink(&kept, sandbox.tool_dir(Tool::ClaudeCode).join("kept")).unwrap();
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 3, "{stdout}{stderr}");
+    assert!(stderr.contains("unknown"), "{stderr}");
+    assert!(sandbox.canon().join("skills/plain/SKILL.md").is_file());
+    assert!(!manifest(&sandbox).contains("[linked"));
+}

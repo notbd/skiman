@@ -44,7 +44,7 @@ use crate::snapshot::{Snapshot, SnapshotFile};
 use crate::source::{UrlKind, check_url};
 use crate::sync;
 use crate::tools::AgentTool;
-use crate::tree::WorkingTree;
+use crate::tree::{Overlay, WorkingTree};
 use crate::upstream;
 
 mod installed;
@@ -363,18 +363,25 @@ impl Plan {
                 )));
             }
         }
-        // A `--from` path that is there but names no copy is refused, even
-        // when no foreign copy is left to pick from.
-        // `pick` decides what `--from` may name; an entry step 1 left keeps
-        // its own reason.
+        // A `--from` path that is there but names no copy is refused even
+        // when no foreign copy is left; `pick` alone decides what it may
+        // name. An entry step 1 left keeps its own reason, and an
+        // equivalent link is the skill's own folder already.
+        let settled_of = |name: &str| gathered.equivalent.get(name).cloned().unwrap_or_default();
         if let (Some(from @ Keep::Path(given)), [name]) = (&request.from, request.names.as_slice())
             && !gathered.seen.contains_key(name)
             && std::fs::symlink_metadata(given).is_ok()
-            && !plan.left.iter().any(|left| left.path == *given)
+            && !plan.left.iter().any(|left| same_entry(&left.path, given))
+            && !settled_of(name).iter().any(|link| same_entry(link, given))
         {
             let existing = cx.existing(name).ok().flatten();
-            let settled = gathered.equivalent.get(name).cloned().unwrap_or_default();
-            pick(name, (&[], &settled), existing.as_ref(), from, paths)?;
+            pick(
+                name,
+                (&[], &settled_of(name)),
+                existing.as_ref(),
+                from,
+                paths,
+            )?;
         }
         for (name, seen) in gathered.seen {
             let settled = gathered.equivalent.remove(&name).unwrap_or_default();
@@ -1387,6 +1394,25 @@ impl Context<'_> {
             let r = registrations.first()?;
             return Some((r.id.clone(), "skiman.toml cannot take its table".to_owned()));
         };
+        // `skiman.toml` with the tables must pass the rules `linked add`
+        // checks before it writes; a file that breaks one takes none.
+        let tables: Vec<(&str, &Path)> = registrations
+            .iter()
+            .map(|r| (r.id.as_str(), r.path.as_path()))
+            .collect();
+        if let Some(text) = self.with_tables(&tables) {
+            let tree = WorkingTree::new(self.repo.root());
+            let overlay =
+                Overlay::new(&tree, vec![(rules::MANIFEST.to_owned(), text.into_bytes())]);
+            let scope = Scope {
+                manifest: true,
+                ..Scope::default()
+            };
+            if let Err(refusal) = rules::refuse_write(&overlay, &scope, &|_| false) {
+                let r = registrations.first()?;
+                return Some((r.id.clone(), refusal.message));
+            }
+        }
         for r in registrations {
             let folder = together.folders.iter().find(|f| f.id == r.id)?;
             let why = match &folder.state {
@@ -1438,6 +1464,17 @@ impl Context<'_> {
         }
         Some(text)
     }
+}
+
+/// Whether the paths `a` and `b` name one entry: the same path, or the
+/// same name in the same folder once each folder is resolved (a tool
+/// directory reached through a link, or typed in another case).
+fn same_entry(a: &Path, b: &Path) -> bool {
+    let spelled = |p: &Path| {
+        let folder = p.parent()?.canonicalize().ok()?;
+        Some(folder.join(p.file_name()?))
+    };
+    a == b || spelled(a).is_some_and(|a| spelled(b) == Some(a))
 }
 
 /// Whether a `--from` whose copy is gone was settled already: the skill
@@ -1522,20 +1559,12 @@ fn pick(
             {
                 return Ok(Picked::Existing(None));
             }
-            let spelled = given
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .map(|p| p.join(given.file_name().unwrap_or_default()));
-            if existing.is_some()
-                && settled
-                    .iter()
-                    .any(|real| real == given || spelled.as_ref() == Some(real))
-            {
+            if existing.is_some() && settled.iter().any(|real| same_entry(real, given)) {
                 return Ok(Picked::Existing(None));
             }
-            let found = seen.iter().position(|s| {
-                s.path == *given || s.real == *given || spelled.as_ref() == Some(&s.real)
-            });
+            let found = seen
+                .iter()
+                .position(|s| same_entry(&s.path, given) || same_entry(&s.real, given));
             let Some(found) = found else {
                 // Only a path that is gone was a copy an adopt stopped
                 // part-way moved; one that is there is no copy of the skill.
@@ -1548,10 +1577,13 @@ fn pick(
                 if let Some(existing) = existing {
                     copies.push(existing.dir.display().to_string());
                 }
+                let listed = match copies.is_empty() {
+                    true => String::new(),
+                    false => format!("; its copies are: {}", copies.join(", ")),
+                };
                 return Err(refused(format!(
-                    "{} is no copy of skill {name}; its copies are: {}",
-                    given.display(),
-                    copies.join(", ")
+                    "{} is no copy of skill {name}{listed}",
+                    given.display()
                 )));
             };
             found

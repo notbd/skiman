@@ -2,8 +2,9 @@
 //! extra skill directories under skiman, each the way [`crate::foreign`]
 //! decides (ADR 0014), and move dangling links to a backup. Shows the plan
 //! and asks once; under the canon lock it makes the plan again and refuses
-//! when it differs. Then it writes the canon (own skills, then
-//! `.gitignore` and `skiman.toml` for linked folders), moves each entry
+//! when it differs. Then it writes the canon (`/linked/` in `.gitignore`
+//! when it registers a linked folder, own skills, then `skiman.toml`),
+//! moves each entry
 //! to the backup while it is still what the plan read, and syncs. Never
 //! commits. A run stopped part-way finishes when it is run again: a copy
 //! in place makes its originals duplicates, and a registration makes its
@@ -163,8 +164,9 @@ fn parse_from(paths: &Paths, from: &str) -> Result<Keep, Failure> {
     Ok(Keep::Path(path))
 }
 
-/// Writes every own skill of `plan`, then registers its linked folders:
-/// `/linked/` in `.gitignore` first, then the tables in `skiman.toml`.
+/// Writes the canon for `plan`: `/linked/` in `.gitignore` first when it
+/// registers linked folders, then every own skill, then the tables in
+/// `skiman.toml`.
 /// Each piece already in place is kept, so a run stopped part-way
 /// finishes.
 fn write_canon(

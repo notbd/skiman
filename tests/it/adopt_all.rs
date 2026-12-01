@@ -916,3 +916,147 @@ fn doctor_names_a_dangling_link_in_an_extra_skill_directory() {
     );
     assert!(stdout.contains(&line), "{stdout}");
 }
+
+/// Whether the sandbox's volume ignores letter case (APFS by default).
+fn ignores_case(sandbox: &Sandbox) -> bool {
+    let probe = sandbox.root().join("case-probe");
+    write(&probe, "");
+    sandbox.root().join("CASE-PROBE").exists()
+}
+
+/// A third-party skill read from a local folder through a link, its path
+/// typed in another case: the link is still its source, and stays.
+#[test]
+fn a_local_source_typed_in_another_case_is_never_moved() {
+    let sandbox = Sandbox::new();
+    if !ignores_case(&sandbox) {
+        return;
+    }
+    init(&sandbox);
+    let external = skill(&sandbox.home().join("external/bbb"), "");
+    let link = sandbox.tool_dir(Tool::ClaudeCode).join("bbb");
+    symlink(&external, &link).unwrap();
+    let typed = sandbox.tool_dir(Tool::ClaudeCode).join("BBB");
+    sandbox
+        .skiman()
+        .arg("add")
+        .arg(&typed)
+        .args(["--name", "bbb", "--yes"])
+        .output()
+        .unwrap();
+
+    let (code, _, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("third-party skill bbb is read from"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_link(&link).unwrap(), external);
+}
+
+/// A read directory reached through a link typed in another case: the
+/// link still moves, so the directory would lead elsewhere; adopt refuses.
+#[test]
+fn a_directory_through_a_moving_link_typed_in_another_case_refuses_the_run() {
+    let sandbox = Sandbox::new();
+    if !ignores_case(&sandbox) {
+        return;
+    }
+    init(&sandbox);
+    let outside = skill(&sandbox.home().join("outside/bbb"), "");
+    skill(&outside.join("extra/child"), "");
+    symlink(&outside, sandbox.tool_dir(Tool::ClaudeCode).join("bbb")).unwrap();
+    let codex = sandbox.tool_dir(Tool::Codex);
+    std::fs::remove_dir_all(&codex).unwrap();
+    symlink(sandbox.tool_dir(Tool::ClaudeCode).join("BBB/extra"), &codex).unwrap();
+
+    let (code, _, stderr) = adopt(&sandbox, &["bbb", "child", "--copy", "--yes"]);
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("lead through an entry adopt would move"),
+        "{stderr}"
+    );
+    assert!(!exists(sandbox.canon().join("skills/bbb")));
+}
+
+/// Two links that type one folder in different cases agree on it.
+#[test]
+fn links_that_type_one_folder_in_different_cases_register_it_once() {
+    let sandbox = Sandbox::new();
+    if !ignores_case(&sandbox) {
+        return;
+    }
+    init(&sandbox);
+    skill(&sandbox.home().join("External/notes"), "");
+    symlink(
+        sandbox.home().join("External/notes"),
+        sandbox.tool_dir(Tool::ClaudeCode).join("notes"),
+    )
+    .unwrap();
+    symlink(
+        sandbox.home().join("external/notes"),
+        sandbox.tool_dir(Tool::Codex).join("notes"),
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = adopt(&sandbox, &["--yes"]);
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(manifest(&sandbox).contains("[linked.notes]\npath = \"~/External/notes\"\n"));
+}
+
+/// Picking a git clone over an own skill keeps its upstream as on a new
+/// name: only `--copy` makes it the own skill's content.
+#[test]
+fn from_over_an_own_skill_keeps_a_known_upstream() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    sandbox
+        .skiman()
+        .args(["new", "notes", "-d", "Own notes"])
+        .assert()
+        .code(0);
+    let entry = sandbox.tool_dir(Tool::ClaudeCode).join("notes");
+    std::fs::remove_file(&entry).unwrap();
+    skill(&entry, "Cloned.\n");
+    sandbox.git(&entry, ["init", "-q"]);
+    sandbox.git(
+        &entry,
+        [
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/notes.git",
+        ],
+    );
+    sandbox.git(&entry, ["add", "-A"]);
+    sandbox.git(
+        &entry,
+        [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "v1",
+        ],
+    );
+
+    let (code, _, stderr) = adopt(&sandbox, &["notes", "--from", "claude-code", "--yes"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("it is a git clone of https://github.com/acme/notes.git"),
+        "{stderr}"
+    );
+    assert!(!read(sandbox.canon().join("skills/notes/SKILL.md")).contains("Cloned."));
+
+    let (code, stdout, stderr) = adopt(
+        &sandbox,
+        &["notes", "--from", "claude-code", "--copy", "--yes"],
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(read(sandbox.canon().join("skills/notes/SKILL.md")).ends_with("Cloned.\n"));
+}

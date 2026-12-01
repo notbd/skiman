@@ -33,7 +33,7 @@ use crate::failure::Failure;
 use crate::fsutil::absolute_lexical;
 use crate::git;
 use crate::layout::skill_path;
-use crate::linked::path::{Stop, resolve};
+use crate::linked::path::{Stop, resolve, spelled};
 use crate::linked::{self, Linked, State};
 use crate::manifest::{self, Manifest};
 use crate::move_order::{self, Passing};
@@ -463,7 +463,7 @@ fn local_sources(paths: &Paths, manifest: &Manifest) -> Vec<(String, PathBuf, Ve
         };
         let written = upstream::join(&root, &record.path);
         if let Ok(real) = written.canonicalize() {
-            sources.push((name, real, move_order::resolution(&written)));
+            sources.push((name, real, on_disk_resolution(&written)));
         }
     }
     sources
@@ -775,7 +775,7 @@ impl Context<'_> {
             None => None,
         };
         if let Some(existing) = existing {
-            self.against_existing(name, seen, &existing, picked, plan);
+            self.against_existing(name, (seen, &existing), (picked, request.copy), plan);
             return Ok(());
         }
         if let Err(refusal) = taken() {
@@ -866,15 +866,22 @@ impl Context<'_> {
     /// entry holding the same goes to the backup, one holding other content
     /// is left; `--from` keeps the existing skill, or picks an entry whose
     /// content replaces an own skill's folder.
+    /// A picked entry whose upstream is known is left as on a new name,
+    /// unless `copy` says to adopt it as an own skill anyway.
     fn against_existing(
         &self,
         name: &str,
-        seen: Vec<Seen>,
-        existing: &Existing,
-        picked: Option<Picked>,
+        (seen, existing): (Vec<Seen>, &Existing),
+        (picked, copy): (Option<Picked>, bool),
         plan: &mut Plan,
     ) {
         if let Some(Picked::Entry(i)) = picked {
+            if !copy && let Some(why) = self.upstream(name, std::slice::from_ref(&seen[i])) {
+                for s in &seen {
+                    plan.left(&s.path, why.clone());
+                }
+                return;
+            }
             let Kind::Own(skill) = &existing.kind else {
                 unreachable!("pick refuses an entry over a third-party or linked skill")
             };
@@ -1394,16 +1401,22 @@ pub fn dir_id(dir: &Path) -> Option<(u64, u64)> {
     meta.is_dir().then(|| (meta.dev(), meta.ino()))
 }
 
-/// [`move_order::resolution`] of `path`, with each path on the way also
-/// spelled as it is on disk, so that a link typed in another letter case
-/// than the folder it passes through still counts as passing through it.
+/// The paths `path` passes through ([`move_order::resolution`], which
+/// keeps every link and every folder a `..` leaves), each also spelled as
+/// it is on disk with no link followed ([`spelled`]), and every link met
+/// on the way spelled so ([`resolve`]): a path typed in another letter case
+/// than the entry it passes through still counts as passing through it,
+/// the link included.
 fn on_disk_resolution(path: &Path) -> Vec<PathBuf> {
     let mut hops = move_order::resolution(path);
-    let spelled: Vec<PathBuf> = hops
+    let resolved = resolve(path);
+    let more: Vec<PathBuf> = hops
         .iter()
-        .map(|hop| crate::fsutil::realpath_as_far_as_exists(hop))
+        .map(|hop| spelled(hop))
+        .chain(resolved.links)
+        .chain([resolved.path])
         .collect();
-    for hop in spelled {
+    for hop in more {
         if !hops.contains(&hop) {
             hops.push(hop);
         }
@@ -1443,6 +1456,8 @@ pub fn hops(at: &Path, folder: &Path) -> Vec<PathBuf> {
         if hop.canonicalize().ok().as_deref() != Some(folder) {
             break;
         }
+        // Spelled as on disk: two links typing one folder in other cases agree.
+        let hop = spelled(&hop);
         hops.push(hop.clone());
         if !std::fs::symlink_metadata(&hop).is_ok_and(|m| m.is_symlink()) {
             break;

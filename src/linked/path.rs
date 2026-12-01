@@ -140,6 +140,32 @@ impl Listings {
     }
 }
 
+/// `path` (absolute) with each component that exists spelled as it is on
+/// disk, and no link followed: a link keeps its place in the path, only its
+/// spelling changes. On a volume that ignores case, two spellings of one
+/// path compare equal this way and still name the same links. A `..` is
+/// kept as it is; the rest after a component that is missing is unchanged.
+pub fn spelled(path: &Path) -> PathBuf {
+    let mut listings = Listings::default();
+    let mut done = PathBuf::from("/");
+    let mut rest = parts(path);
+    while let Some(name) = rest.next() {
+        let next = done.join(&name);
+        if name == ".." {
+            done = next;
+            continue;
+        }
+        match std::fs::symlink_metadata(&next) {
+            Ok(meta) => done = listings.spelled(&done, &name, &meta).unwrap_or(next),
+            Err(_) => {
+                done = rest.fold(next, |path, part| path.join(part));
+                break;
+            }
+        }
+    }
+    done
+}
+
 /// The entries (name and inode) of the folder `dir`.
 fn list(dir: &Path) -> io::Result<Vec<(OsString, u64)>> {
     test_hook::at("linked", &format!("list:{}", dir.display()));

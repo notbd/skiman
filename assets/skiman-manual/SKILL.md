@@ -296,7 +296,8 @@ steps copied it. `skiman sync` and `skiman doctor` name each one.
    folder into the canon as an own skill, move a duplicate or a dangling
    link to a backup, and what it leaves, with why.
 2. Show the user the plan, then run `skiman adopt --yes`. Name skills to
-   adopt only those; `--group <group>` puts the named own skills in a group.
+   adopt only those; `--group <group>` puts the named skills that are
+   copied in as new own skills in a group.
 3. For each skill left, follow its message:
    - Copies that differ, or a copy that differs from the skill the canon
      or a linked folder has: ask the user which one to keep, then run
@@ -307,7 +308,7 @@ steps copied it. `skiman sync` and `skiman doctor` name each one.
      other copy, copy them into the folder the message names first.
    - A git clone or a skill `npx skills` installed: run the commands the
      message names to track its upstream, or ask whether to adopt it as an
-     own skill with `skiman adopt <name> --copy --yes`.
+     own skill instead with the `--copy` command the message names.
    - A link adopt cannot register: register its folder with
      `skiman linked add <path>`, or adopt a copy with `--copy`.
 

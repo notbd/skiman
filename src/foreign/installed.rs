@@ -8,18 +8,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::git;
+use crate::project::shell_quote;
 use crate::source::{UrlKind, check_url};
-
-/// `text` as one shell word: as it is when it holds only characters a
-/// shell leaves alone (a URL, a plain path), else quoted.
-fn quoted(text: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "@%+=:,./_~-".contains(c);
-    if !text.is_empty() && text.chars().all(plain) {
-        text.to_owned()
-    } else {
-        crate::project::shell_quote(text)
-    }
-}
 
 /// What `npx skills` recorded about a skill it installed globally.
 pub struct NpxRecord {
@@ -56,11 +46,10 @@ impl NpxRecord {
                 .as_deref()
                 .map(|p| format!("/{p}"))
                 .unwrap_or_default();
-            return format!(
-                "skiman add https://github.com/{repo}/tree/{version}{path} --name {name}"
-            );
+            let tree = format!("https://github.com/{repo}/tree/{version}{path}");
+            return format!("skiman add {} --name {name}", shell_quote(&tree));
         }
-        let mut command = format!("skiman add {}", quoted(url));
+        let mut command = format!("skiman add {}", shell_quote(url));
         // A local folder has no versions.
         let local = matches!(check_url(url), Ok(UrlKind::Local));
         if let Some(version) = self.version.as_ref().filter(|_| !local) {
@@ -68,7 +57,7 @@ impl NpxRecord {
         }
         // A value with `/` names the folder, whatever the skill's own name.
         if let Some(path) = &self.path {
-            command.push_str(&format!(" --skill {}", quoted(&format!("{path}/"))));
+            command.push_str(&format!(" --skill {}", shell_quote(&format!("{path}/"))));
         }
         command.push_str(&format!(" --name {name}"));
         command
@@ -124,10 +113,11 @@ impl Clone {
     /// local folder has no versions, so it gets no `--ref`.
     pub fn add_command(&self, name: &str) -> String {
         match check_url(&self.url) {
-            Ok(UrlKind::Local) => format!("skiman add {} --name {name}", quoted(&self.url)),
+            Ok(UrlKind::Local) => format!("skiman add {} --name {name}", shell_quote(&self.url)),
             _ => format!(
                 "skiman add {} --ref {} --name {name}",
-                self.url, self.commit
+                shell_quote(&self.url),
+                self.commit
             ),
         }
     }
@@ -196,6 +186,9 @@ mod tests {
             assert_eq!(record.add_command("web"), command);
         }
         assert_eq!(npx(github, None, None).describe(), github);
-        assert_eq!(quoted("/Users/me/my skills"), "'/Users/me/my skills'");
+        assert_eq!(
+            npx("/Users/me/my skills", None, None).add_command("web"),
+            "skiman add '/Users/me/my skills' --name web"
+        );
     }
 }

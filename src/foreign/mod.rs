@@ -511,14 +511,14 @@ impl Context<'_> {
                 Ok(real) if real.starts_with(&self.canon) => plan.left(
                     &shown,
                     format!(
-                        "it resolves into the canon ({}), so adopt takes nothing from it",
+                        "it resolves into the canon ({}), so adopt takes nothing from it; skiman links the canon's skills into the tool directories already, so remove this link",
                         real.display()
                     ),
                 ),
                 Ok(real) if let Some(found) = self.linked.reaches_into(&real) => plan.left(
                     &shown,
                     format!(
-                        "it resolves into linked folder `{}` ({}), so adopt takes nothing from it",
+                        "it resolves into linked folder `{}` ({}), so adopt takes nothing from it; skiman distributes that folder's skills already, so remove this link",
                         found.id,
                         real.display()
                     ),
@@ -909,11 +909,21 @@ impl Context<'_> {
         plan: &mut Plan,
     ) {
         if let Some(Picked::Entry(i)) = picked {
+            // When the picked copy is left, so is every other copy: with the
+            // picked copy's reason where it holds the same, else with why.
+            let leave = |plan: &mut Plan, why: &str| {
+                for s in &seen {
+                    let why = if s.same(&seen[i]) {
+                        why.to_owned()
+                    } else {
+                        format!("it stays while the copy of {name} picked with --from is left")
+                    };
+                    plan.left(&s.path, why);
+                }
+            };
             let picked = std::slice::from_ref(&seen[i]);
             if !copy && let Some(why) = self.upstream(name, picked, (Some(&seen[i].path), true)) {
-                for s in &seen {
-                    plan.left(&s.path, why.clone());
-                }
+                leave(plan, &why);
                 return;
             }
             let Kind::Own(skill) = &existing.kind else {
@@ -923,9 +933,7 @@ impl Context<'_> {
                 unreachable!("pick refuses a copy it cannot read")
             };
             if let Err(why) = self.check_copy(name, skill, &files) {
-                for s in &seen {
-                    plan.left(&s.path, why.clone());
-                }
+                leave(plan, &why);
                 return;
             }
             plan.copies.push(Copy {
@@ -1084,7 +1092,18 @@ impl Context<'_> {
         } else {
             String::new()
         };
-        if let Some(record) = npx_record(self.paths.home(), name) {
+        // npx keeps the skill's folder in `~/.agents/skills/<name>` (links
+        // elsewhere lead there): a record of the name says nothing of
+        // another copy.
+        let npx_folder = self
+            .paths
+            .home()
+            .join(".agents/skills")
+            .join(name)
+            .canonicalize()
+            .ok();
+        let by_npx = keep.iter().any(|s| Some(&s.folder) == npx_folder.as_ref());
+        if by_npx && let Some(record) = npx_record(self.paths.home(), name) {
             return Some(format!(
                 "`npx skills` installed it from {}; to track that upstream with skiman instead, run {make_way}`{}`, then `npx skills remove -g {name}` (it removes this copy and its links), then `skiman sync`; {copy}",
                 record.describe(),

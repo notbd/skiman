@@ -88,13 +88,17 @@ fn diff(name: &str) -> Result<Exit, Failure> {
         };
         match (text(&old_content), text(&new_content)) {
             (Some(o), Some(n)) => {
-                let _ = write!(
-                    std::io::stdout(),
-                    "{}",
-                    TextDiff::from_lines(o, n)
-                        .unified_diff()
-                        .header(&old_label, &new_label)
-                );
+                let unified = TextDiff::from_lines(o, n)
+                    .unified_diff()
+                    .header(&old_label, &new_label)
+                    .to_string();
+                if unified.is_empty() {
+                    // An empty file added or deleted has no lines, so no hunk:
+                    // the header pair alone still shows the file.
+                    out!("--- {old_label}\n+++ {new_label}");
+                } else {
+                    let _ = write!(std::io::stdout(), "{unified}");
+                }
             }
             _ => out!("Binary files {old_label} and {new_label} differ"),
         }

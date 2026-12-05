@@ -139,6 +139,37 @@ Binary files /dev/null and skills/pdf/logo.png differ
 }
 
 #[test]
+fn diff_shows_an_added_and_a_deleted_empty_file() {
+    let sandbox = Sandbox::new();
+    init(&sandbox);
+    let up = sandbox.upstream("acme/pdf");
+    up.write("SKILL.md", PDF_SKILL_MD).write("keep.txt", "");
+    up.commit("v1");
+    sandbox
+        .skiman()
+        .args(["add", "acme/pdf", "--yes"])
+        .assert()
+        .code(0);
+    let skill = sandbox.canon().join("skills/pdf");
+    std::fs::remove_file(skill.join("keep.txt")).unwrap();
+    write(skill.join("new.txt"), "");
+
+    sandbox
+        .skiman()
+        .args(["diff", "pdf"])
+        .assert()
+        .code(0)
+        .stdout_eq(str![[r#"
+--- upstream/pdf/keep.txt
++++ /dev/null
+--- /dev/null
++++ skills/pdf/new.txt
+
+"#]])
+        .stderr_eq("");
+}
+
+#[test]
 fn diff_refuses_an_own_skill_and_an_unknown_name() {
     let sandbox = Sandbox::new();
     init(&sandbox);

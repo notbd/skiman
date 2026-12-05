@@ -437,7 +437,7 @@ fn a_special_file_in_a_local_source_is_refused_and_never_opened() {
 
 #[test]
 fn conflict_record_names_and_marker_lines_in_an_upstream_are_refused() {
-    let cases: [(&str, &str, &[u8]); 5] = [
+    let cases: [(&str, &str, &[u8]); 6] = [
         (
             "notes.md.skiman-upstream",
             "notes.md.skiman-upstream",
@@ -455,6 +455,7 @@ fn conflict_record_names_and_marker_lines_in_an_upstream_are_refused() {
             b"a\nb\n<<<<<<< local (skiman)\nmine\n",
         ),
         ("notes.md", "notes.md:1", b">>>>>>> upstream (skiman)\n"),
+        ("notes.md", "notes.md:2", b"x\n||||||| base (skiman)\n"),
     ];
     for (file, named, content) in cases {
         let sandbox = Sandbox::new();

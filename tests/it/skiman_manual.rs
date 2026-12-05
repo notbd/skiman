@@ -45,7 +45,11 @@ fn materialised_skiman_manual_passes_every_skill_format_rule() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].file_type().unwrap().is_file());
     assert!(content.len() < 10 * 1024 * 1024);
-    for marker in ["<<<<<<< local (skiman)", ">>>>>>> upstream (skiman)"] {
+    for marker in [
+        "<<<<<<< local (skiman)",
+        "||||||| base (skiman)",
+        ">>>>>>> upstream (skiman)",
+    ] {
         assert!(!content.lines().any(|l| l.starts_with(marker)));
     }
 }

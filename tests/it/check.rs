@@ -449,7 +449,8 @@ fn every_form_of_unresolved_conflict_is_reported() {
     write(
         &sandbox,
         "skills/pdf/guide.md",
-        "# Guide\n\n```text\n<<<<<<< local (skiman)\nours\n=======\ntheirs\n>>>>>>> upstream (skiman):guide.md\n```\n",
+        "# Guide\n\n```text\n<<<<<<< local (skiman)\nours\n||||||| base (skiman)\nbase\n=======\n\
+         theirs\n>>>>>>> upstream (skiman):guide.md\n```\n",
     );
     write(&sandbox, "skills/pdf/logo.png.skiman-upstream", "theirs");
     write(&sandbox, "skills/pdf/old.md.skiman-upstream-deleted", "");
@@ -469,7 +470,8 @@ fn every_form_of_unresolved_conflict_is_reported() {
 skills/pdf/docs/.skiman-conflicts: unresolved-conflict: conflict records from an update; resolve them, then delete this folder
 skills/pdf/docs/.skiman-conflicts/a.md.skiman-upstream: unresolved-conflict: conflict record from an update; resolve the conflict, then delete it
 skills/pdf/guide.md:4: unresolved-conflict: conflict marker from an update; resolve the conflict and remove the markers
-skills/pdf/guide.md:8: unresolved-conflict: conflict marker from an update; resolve the conflict and remove the markers
+skills/pdf/guide.md:6: unresolved-conflict: conflict marker from an update; resolve the conflict and remove the markers
+skills/pdf/guide.md:10: unresolved-conflict: conflict marker from an update; resolve the conflict and remove the markers
 skills/pdf/logo.png.skiman-upstream: unresolved-conflict: conflict record from an update; resolve the conflict, then delete it
 skills/pdf/old.md.skiman-upstream-deleted: unresolved-conflict: conflict record from an update; resolve the conflict, then delete it
 

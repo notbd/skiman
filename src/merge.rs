@@ -11,7 +11,8 @@
 //! rename detection. Only objects are used: nothing is checked out.
 //!
 //! Conflicts are rebuilt from merge-tree's stage entries: text conflicts
-//! through `git merge-file -L` with the fixed labels, everything markers
+//! through `git merge-file --diff3 -L` with the fixed labels, so each block
+//! also holds the old upstream text it was based on; everything markers
 //! cannot express as conflict records next to the file, or under
 //! `.skiman-conflicts/` when the record's path is taken.
 
@@ -26,8 +27,10 @@ use crate::path_safety::Content;
 use crate::rules::{CONFLICT_RECORD_SUFFIXES, CONFLICTS_DIR};
 use crate::snapshot::{Snapshot, SnapshotFile, cat_blobs};
 
-/// The labels of the two sides in conflict markers (spec Merge semantics).
+/// The labels of the local side, the base and the upstream side in conflict
+/// markers (spec Merge semantics; the base part comes from `--diff3`).
 const LOCAL_LABEL: &str = "local (skiman)";
+const BASE_LABEL: &str = "base (skiman)";
 const UPSTREAM_LABEL: &str = "upstream (skiman)";
 /// git's `buffer_is_binary`: a NUL in the first 8000 bytes.
 const BINARY_PROBE: usize = 8000;
@@ -413,17 +416,21 @@ impl MergeRepo {
     }
 
     /// Three-way merges one text file with the fixed labels; `true` when
-    /// the result holds conflict markers.
+    /// the result holds conflict markers. `--diff3`, not `--zdiff3`: zdiff3
+    /// moves lines both sides changed alike out of the block while the base
+    /// part keeps their old text, so base-to-local would no longer be exactly
+    /// the local modification.
     fn merge_file(&self, ours: &str, base: &str, theirs: &str) -> Result<(Vec<u8>, bool), Failure> {
         let mut cmd = self.git();
         cmd.args([
             "merge-file",
             "-p",
             "--object-id",
+            "--diff3",
             "-L",
             LOCAL_LABEL,
             "-L",
-            "base",
+            BASE_LABEL,
             "-L",
             UPSTREAM_LABEL,
             ours,

@@ -43,6 +43,8 @@ fn canon_tree(sandbox: &Sandbox) -> BTreeMap<PathBuf, String> {
     tree(sandbox.canon())
 }
 
+/// `lines(&[])` with line 5 changed to `local` on one side and `upstream` on
+/// the other, as merged: the base part holds the old upstream line 5.
 fn text_conflict(local: &str, upstream: &str) -> String {
     let mut text = lines(&[])
         .lines()
@@ -50,7 +52,8 @@ fn text_conflict(local: &str, upstream: &str) -> String {
         .map(|l| format!("{l}\n"))
         .collect::<String>();
     text.push_str(&format!(
-        "<<<<<<< local (skiman)\n{local}\n=======\n{upstream}\n>>>>>>> upstream (skiman)\n"
+        "<<<<<<< local (skiman)\n{local}\n||||||| base (skiman)\nline 5\n=======\n\
+         {upstream}\n>>>>>>> upstream (skiman)\n"
     ));
     text.extend((6..=20).map(|n| format!("line {n}\n")));
     text
@@ -304,7 +307,8 @@ fn a_text_file_added_on_both_sides_gets_markers() {
         files,
         owned(&[(
             "new.md",
-            b"<<<<<<< local (skiman)\nmine\n=======\ntheirs\n>>>>>>> upstream (skiman)\n"
+            b"<<<<<<< local (skiman)\nmine\n||||||| base (skiman)\n=======\ntheirs\n\
+              >>>>>>> upstream (skiman)\n"
         )])
     );
     assert_eq!(conflict_list(&stdout), ["  new.md: conflict markers"]);
@@ -445,7 +449,8 @@ fn a_skill_with_unresolved_conflicts_is_refused_until_they_are_resolved() {
             "error: skill pdf: skills/pdf has unresolved conflicts; resolve them before updating:\n\
              \x20 skills/pdf/logo.bin.skiman-upstream: unresolved-conflict: [..]\n\
              \x20 skills/pdf/reference.md:5: unresolved-conflict: [..]\n\
-             \x20 skills/pdf/reference.md:9: unresolved-conflict: [..]\n",
+             \x20 skills/pdf/reference.md:7: unresolved-conflict: [..]\n\
+             \x20 skills/pdf/reference.md:11: unresolved-conflict: [..]\n",
         );
     assert_eq!(canon_tree(&sandbox), before);
 
@@ -604,7 +609,8 @@ fn markers_that_break_the_frontmatter_do_not_refuse_the_update() {
         .stderr_eq("");
     assert_eq!(
         String::from_utf8(read(skill(&sandbox).join("SKILL.md"))).unwrap(),
-        "---\nname: pdf\n<<<<<<< local (skiman)\ndescription: My description\n=======\n\
+        "---\nname: pdf\n<<<<<<< local (skiman)\ndescription: My description\n\
+         ||||||| base (skiman)\ndescription: Fill PDF forms\n=======\n\
          description: Their description\n>>>>>>> upstream (skiman)\n---\n\n# pdf\n"
     );
 }
@@ -800,8 +806,15 @@ fn the_users_conflict_style_and_attributes_do_not_change_the_markers() {
     use std::io::Write;
     let sandbox = Sandbox::new();
     let up = installed(&sandbox);
-    write(skill(&sandbox).join("reference.md"), lines(&[(5, "mine")]));
-    up.write("reference.md", lines(&[(5, "theirs")]));
+    // Both sides change line 5 alike and only upstream changes line 6, so the
+    // conflict styles differ here: zdiff3 (the user's style below) would move
+    // the shared line out of the block; skiman's diff3 keeps it in the local
+    // and upstream parts, so the base part still lines up with the local part.
+    write(
+        skill(&sandbox).join("reference.md"),
+        lines(&[(5, "shared new")]),
+    );
+    up.write("reference.md", lines(&[(5, "shared new"), (6, "new 6")]));
     up.commit("v2");
     let attributes = sandbox.root().join("user-attributes");
     write(&attributes, "* conflict-marker-size=3 merge=union\n");
@@ -811,15 +824,21 @@ fn the_users_conflict_style_and_attributes_do_not_change_the_markers() {
         .unwrap();
     writeln!(
         config,
-        "[merge]\n\tconflictStyle = diff3\n[core]\n\tattributesFile = {}",
+        "[merge]\n\tconflictStyle = zdiff3\n[core]\n\tattributesFile = {}",
         attributes.display()
     )
     .unwrap();
 
     sandbox.skiman().args(["update", "pdf"]).assert().code(3);
 
+    let mut expected: String = (1..=4).map(|n| format!("line {n}\n")).collect();
+    expected.push_str(
+        "<<<<<<< local (skiman)\nshared new\nline 6\n||||||| base (skiman)\nline 5\nline 6\n\
+         =======\nshared new\nnew 6\n>>>>>>> upstream (skiman)\n",
+    );
+    expected.extend((7..=20).map(|n| format!("line {n}\n")));
     assert_eq!(
         String::from_utf8(read(skill(&sandbox).join("reference.md"))).unwrap(),
-        text_conflict("mine", "theirs")
+        expected
     );
 }

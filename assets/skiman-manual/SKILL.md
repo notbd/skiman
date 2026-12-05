@@ -169,36 +169,48 @@ reports the size limit of the enabled agent tools.
 
 ## Update third-party skills
 
-1. Run `skiman update <name>`, or `skiman update` for every third-party skill.
-   With a single name, `--ref <branch|tag|commit>` switches what it follows.
-   `--dry-run` first shows each new version, the files it would change
-   (scripts and executables flagged) and any conflicts, and changes nothing
-   in the canon; show that to the user before updating a skill they
-   have not reviewed. The branch can move on after the dry run: for a git
+1. Before you update a skill that has local modifications (`skiman list` shows
+   them in its MODIFIED column), save the output of `skiman diff <name>` to a
+   file outside the canon; step 3 compares against it. Save it once, before
+   the first run: if you run the update again after it stopped part-way, keep
+   that file. Then run `skiman update <name>`, or `skiman update` for every
+   third-party skill. With a single name, `--ref <branch|tag|commit>` switches
+   what it follows. `--dry-run` first shows each new version, the files it
+   would change (scripts and executables flagged) and any conflicts, and
+   changes nothing in the canon; show that to the user before updating a skill
+   they have not reviewed. The branch can move on after the dry run: for a git
    upstream, `skiman update <name> --ref <commit>` with the full commit the
-   dry run showed applies that version and pins the skill to it. While it
-   is pinned, `skiman update` reports it up to date; `skiman list` shows
-   the pin. `--ref <branch>` follows the branch again and applies its
-   newest version at once, so dry-run that first.
+   dry run showed applies that version and pins the skill to it. While it is
+   pinned, `skiman update` reports it up to date; `skiman list` shows the pin.
+   `--ref <branch>` follows the branch again and applies its newest version at
+   once, so dry-run that first.
 2. Exit code 3 with conflicts: resolve each file the message names by editing
    it in `{{CANON}}/skills/<name>/`:
-   - Text between `<<<<<<< local (skiman)`, `=======` and
-     `>>>>>>> upstream (skiman)`: write the wanted text and delete the three
-     marker lines.
+   - A text conflict is a block with four marker lines:
+     `<<<<<<< local (skiman)` starts the skill's text before the update,
+     `||||||| base (skiman)` the old upstream text it was based on (empty
+     when both sides added the file), `=======` the new upstream text, and
+     `>>>>>>> upstream (skiman)` ends the block. The local modification is
+     the change from the base part to the local part. Apply it to the new
+     upstream text where it still fits; otherwise keep the new upstream text
+     and tell the user. Delete all four marker lines.
    - `<path>.skiman-upstream`: upstream's version of a file that markers
      cannot express. Bring what you keep into `<path>`, then delete the record.
    - `<path>.skiman-upstream-deleted`: upstream deleted `<path>`. Keep or
      delete `<path>`, then delete the record.
    - Records that could not sit next to their file are under
      `.skiman-conflicts/`; delete that folder once they are resolved.
-3. Run `skiman check` until it reports no unresolved conflicts. Until then
+3. If you saved a diff in step 1, compare `skiman diff <name>` with it, after
+   a clean merge too: each local modification should still be there and
+   still fit the new upstream text. Restore what was lost if it still fits;
+   tell the user about any modification that no longer fits.
+4. Run `skiman check` until it reports no unresolved conflicts. Until then
    skiman refuses commits and further updates of that skill.
 
 If an update stopped part-way after it wrote conflicts, running it again is
 refused until they are resolved. Resolve them and run the update again: it
 may write the same conflicts again, because `skiman.lock` still records the
-old version. Resolve those too, and look at the skill's diff before you
-commit.
+old version. Resolve those too, and do steps 3 and 4 before you commit.
 
 ## Describe a skill
 

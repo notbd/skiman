@@ -90,9 +90,10 @@ wants them grouped. Every skill passes the everyday rules:
   repository. No two paths in a skill, and no two skill folders, differ only
   in letter case or Unicode normalisation.
 - No Git LFS pointer files: skiman does not fetch LFS content.
-- No conflict markers (lines starting with `<<<<<<< local (skiman)` or
-  `>>>>>>> upstream (skiman)`), no names ending in `.skiman-upstream` or
-  `.skiman-upstream-deleted`, and no `.skiman-conflicts` folder.
+- No conflict markers (lines starting with `<<<<<<< local (skiman)`,
+  `||||||| base (skiman)` or `>>>>>>> upstream (skiman)`), no names ending in
+  `.skiman-upstream` or `.skiman-upstream-deleted`, and no `.skiman-conflicts`
+  folder.
 - No secrets: private keys, AWS access keys, GitHub, OpenAI and Slack tokens,
   and quoted `password`, `secret` or `token` values. A secret that must stay
   (a test fixture) needs a `[[secrets.allow]]` entry in `skiman.toml`; the

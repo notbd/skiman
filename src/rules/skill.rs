@@ -12,7 +12,11 @@ use crate::names;
 use crate::tree::{Kind, Tree, basename, is_ignored};
 
 /// Marker lines of unresolved text conflicts, matched as line prefixes.
-pub const CONFLICT_MARKERS: &[&str] = &["<<<<<<< local (skiman)", ">>>>>>> upstream (skiman)"];
+pub const CONFLICT_MARKERS: &[&str] = &[
+    "<<<<<<< local (skiman)",
+    "||||||| base (skiman)",
+    ">>>>>>> upstream (skiman)",
+];
 /// Basename suffixes of conflict records.
 pub const CONFLICT_RECORD_SUFFIXES: &[&str] = &[".skiman-upstream", ".skiman-upstream-deleted"];
 /// Folder that holds conflict records whose own path was taken.
